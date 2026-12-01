@@ -2,11 +2,14 @@
 
 import React from 'react';
 import {
+  Building2,
+  Car,
   Clock,
   Coffee,
   Compass,
   Gauge,
   GraduationCap,
+  Home,
   MapPin,
   Moon,
   Plane,
@@ -26,12 +29,13 @@ import {
   formatarDuracao,
   formatarHoraLocal,
   getIntervaloEfetivo,
+  isSobreavisoEmCasa,
 } from '@/lib/status';
 import type {
   ConfiguracoesApp,
   EstadoStatus,
   PosicaoAoVivo,
-  StatusFelipe,
+  StatusTripulante,
 } from '@/lib/types';
 
 const ESTADO_BADGE_LABEL: Record<
@@ -40,19 +44,20 @@ const ESTADO_BADGE_LABEL: Record<
 > = {
   pernoite: 'Pernoite',
   'em-solo': 'Em solo',
+  deslocamento: 'Trajeto até a base',
   folga: 'Folga',
   sobreaviso: 'Sobreaviso',
   treinamento: 'Treinamento',
 };
 
 interface StatusCardProps {
-  status: StatusFelipe;
+  status: StatusTripulante;
   posicaoAoVivo: PosicaoAoVivo | null;
   config: ConfiguracoesApp;
 }
 
 export function StatusCard({ status, posicaoAoVivo, config }: StatusCardProps) {
-  const nome = config.nomePiloto || 'Felipe';
+  const nome = config.nomeExibicao || 'Tripulante';
   const isLive = status.estado === 'voo' && posicaoAoVivo?.fonte === 'ao-vivo';
 
   if (status.estado === 'sem-escala') {
@@ -70,7 +75,7 @@ export function StatusCard({ status, posicaoAoVivo, config }: StatusCardProps) {
         <CardContent className="space-y-3">
           <p className="text-sm text-slate-600 dark:text-slate-300">
             Nenhuma escala ativa foi encontrada para o período atual. Assim que
-            o PDF da escala for importado no painel administrativo, o status e a
+            o PDF da escala for importado no painel do tripulante, o status e a
             localização de {nome} serão exibidos aqui.
           </p>
           {status.aeroportoAtual && (
@@ -84,6 +89,15 @@ export function StatusCard({ status, posicaoAoVivo, config }: StatusCardProps) {
     );
   }
 
+  const standbyEmCasa =
+    status.estado === 'sobreaviso' &&
+    (status.aeroportoAtual?.iata === 'CASA' ||
+      isSobreavisoEmCasa(status.eventoAtual));
+  const codigoStandby =
+    status.eventoAtual?.codigoAtividade?.toUpperCase() ||
+    (standbyEmCasa ? 'HSB' : 'ASB');
+  const aeroportoStandby = status.aeroportoAtual;
+
   const descricaoStatus =
     status.estado === 'voo'
       ? status.progresso < 25
@@ -91,22 +105,41 @@ export function StatusCard({ status, posicaoAoVivo, config }: StatusCardProps) {
         : status.progresso < 80
           ? 'Voo em andamento, seguindo a rota prevista na escala.'
           : 'Voo em fase final de aproximação para o aeroporto de destino.'
-      : status.estado === 'pernoite'
-        ? 'Em descanso fora da base, com pernoite programado nesta localidade.'
-        : status.estado === 'em-solo'
-          ? 'Em solo entre etapas da programação do dia, aguardando a próxima decolagem.'
-          : status.estado === 'folga'
-            ? 'Em período de folga programada conforme a escala mensal.'
-            : status.estado === 'sobreaviso'
-              ? 'Em regime de sobreaviso, à disposição da companhia aérea em caso de acionamento.'
-              : 'Em atividade de treinamento em simulador prevista na escala.';
+      : status.estado === 'deslocamento'
+        ? `Saindo de casa rumo ao aeroporto ${
+            status.destinoAeroporto?.nome ??
+            status.destinoAeroporto?.iata ??
+            config.baseIata
+          } (${status.destinoAeroporto?.iata ?? config.baseIata}) para apresentação e embarque no primeiro voo.`
+        : status.estado === 'pernoite'
+          ? 'Em descanso fora da base, com pernoite programado nesta localidade.'
+          : status.estado === 'em-solo'
+            ? 'Em solo entre etapas da programação do dia, aguardando a próxima decolagem.'
+            : status.estado === 'folga'
+              ? 'Em período de folga programada conforme a escala mensal.'
+              : status.estado === 'sobreaviso'
+                ? standbyEmCasa
+                  ? 'Em standby em casa (HSB), à disposição da companhia aérea em caso de acionamento.'
+                  : `Em standby presencial no aeroporto ${
+                      aeroportoStandby?.nome ??
+                      aeroportoStandby?.iata ??
+                      config.baseIata
+                    } (${aeroportoStandby?.iata ?? config.baseIata} · ${codigoStandby}), à disposição da companhia aérea.`
+                : 'Em atividade de treinamento em simulador prevista na escala.';
 
   const proximoVooEmSolo =
-    status.estado === 'em-solo'
+    status.estado === 'em-solo' || status.estado === 'deslocamento'
       ? status.proximoEvento?.tipo === 'voo'
         ? status.proximoEvento
         : (status.proximosEventos.find((ev) => ev.tipo === 'voo') ?? null)
       : null;
+
+  const badgeTextoEstado =
+    status.estado === 'sobreaviso'
+      ? standbyEmCasa
+        ? 'Em casa · HSB'
+        : `Aeroporto ${aeroportoStandby?.iata ?? config.baseIata} · ${codigoStandby}`
+      : ESTADO_BADGE_LABEL[status.estado as Exclude<EstadoStatus, 'voo' | 'sem-escala'>];
 
   return (
     <Card className="overflow-hidden">
@@ -115,6 +148,9 @@ export function StatusCard({ status, posicaoAoVivo, config }: StatusCardProps) {
           <div className="flex items-center gap-2">
             {status.estado === 'voo' && (
               <Plane className="w-5 h-5 text-sky-500" />
+            )}
+            {status.estado === 'deslocamento' && (
+              <Car className="w-5 h-5 text-cyan-600 dark:text-cyan-400" />
             )}
             {status.estado === 'pernoite' && (
               <Moon className="w-5 h-5 text-indigo-500" />
@@ -133,6 +169,10 @@ export function StatusCard({ status, posicaoAoVivo, config }: StatusCardProps) {
             )}
             <CardTitle>
               {status.estado === 'voo' && `${nome} está em voo`}
+              {status.estado === 'deslocamento' &&
+                `${nome} está a caminho do aeroporto ${
+                  status.destinoAeroporto?.iata ?? config.baseIata
+                }`}
               {status.estado === 'pernoite' &&
                 `${nome} está em pernoite${
                   status.aeroportoAtual ? ` em ${status.aeroportoAtual.cidade}` : ''
@@ -144,7 +184,11 @@ export function StatusCard({ status, posicaoAoVivo, config }: StatusCardProps) {
               {status.estado === 'folga' &&
                 `${nome} está ${
                   status.aeroportoAtual?.iata === 'CASA'
-                    ? 'de folga em casa (São Vicente)'
+                    ? `de folga em casa${
+                        status.aeroportoAtual.cidade
+                          ? ` (${status.aeroportoAtual.cidade})`
+                          : ''
+                      }`
                     : `de folga${
                         status.aeroportoAtual
                           ? ` em ${status.aeroportoAtual.cidade}`
@@ -152,11 +196,15 @@ export function StatusCard({ status, posicaoAoVivo, config }: StatusCardProps) {
                       }`
                 }`}
               {status.estado === 'sobreaviso' &&
-                (status.aeroportoAtual?.iata === 'CASA'
+                (standbyEmCasa
                   ? `${nome} está de sobreaviso em casa (HSB)`
-                  : `${nome} está de reserva no aeroporto (${
-                      status.eventoAtual?.codigoAtividade || 'ASB'
-                    })`)}
+                  : `${nome} está de sobreaviso no aeroporto ${
+                      aeroportoStandby?.iata ?? config.baseIata
+                    }${
+                      aeroportoStandby?.cidade
+                        ? ` (${aeroportoStandby.cidade})`
+                        : ''
+                    } (${codigoStandby})`)}
               {status.estado === 'treinamento' && `${nome} está em treinamento`}
             </CardTitle>
           </div>
@@ -171,9 +219,7 @@ export function StatusCard({ status, posicaoAoVivo, config }: StatusCardProps) {
               {isLive ? 'Ao vivo' : 'Posição estimada'}
             </Badge>
           ) : (
-            <Badge variant="secondary">
-              {ESTADO_BADGE_LABEL[status.estado]}
-            </Badge>
+            <Badge variant="secondary">{badgeTextoEstado}</Badge>
           )}
         </div>
       </CardHeader>
@@ -349,20 +395,124 @@ export function StatusCard({ status, posicaoAoVivo, config }: StatusCardProps) {
             </>
           )}
 
-        {/* Bloco para Pernoite / Folga / Sobreaviso / Treinamento */}
-        {status.estado !== 'voo' && status.aeroportoAtual && (
-          <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-4 space-y-2">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <MapPin className="w-4 h-4 text-sky-500" />
-                <span className="font-semibold">
-                  {formatarCidadeEstado(status.aeroportoAtual)}
+        {/* Bloco dedicado de TRAJETO ATÉ A BASE (casa -> 1º voo) */}
+        {status.estado === 'deslocamento' && status.destinoAeroporto && (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2 rounded-xl bg-cyan-50/70 dark:bg-cyan-950/30 border border-cyan-200/70 dark:border-cyan-900/50 p-3.5">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-cyan-800 dark:text-cyan-300">
+                  <Home className="w-3.5 h-3.5 shrink-0" />
+                  Em casa
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {status.origemAeroporto
+                    ? formatarCidadeEstado(status.origemAeroporto)
+                    : 'Residência'}
+                </div>
+              </div>
+
+              <div className="flex flex-col items-center px-2 shrink-0 text-cyan-600 dark:text-cyan-400">
+                <Car className="w-4 h-4" />
+                <span className="text-[10px] font-medium">
+                  {config.tempoDeslocamentoMinutos
+                    ? `${config.tempoDeslocamentoMinutos} min`
+                    : 'Trajeto'}
                 </span>
               </div>
-              <Badge variant="outline">
-                {status.aeroportoAtual.iata === 'CASA'
-                  ? 'Em casa'
-                  : status.aeroportoAtual.iata}
+
+              <div className="text-right min-w-0">
+                <div className="text-lg font-bold tracking-tight">
+                  {status.destinoAeroporto.iata}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {formatarCidadeEstado(status.destinoAeroporto)}
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-500 dark:text-slate-400">
+                  Trajeto até o aeroporto
+                </span>
+                <span className="font-semibold">
+                  {status.progresso}% · voo em{' '}
+                  {formatarDuracao(status.tempoRestanteMs)}
+                </span>
+              </div>
+              <Progress value={status.progresso} />
+            </div>
+
+            {proximoVooEmSolo &&
+              (() => {
+                const inicioProx = getIntervaloEfetivo(proximoVooEmSolo).inicio;
+                const tzProx =
+                  getAeroporto(proximoVooEmSolo.origem)?.tz ??
+                  status.destinoAeroporto.tz;
+                return (
+                  <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3 flex items-center gap-2 text-xs text-sky-700 dark:text-sky-300">
+                    <Plane className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Primeiro voo:{' '}
+                      <strong className="font-mono">
+                        {proximoVooEmSolo.numeroVoo || 'Voo'}
+                      </strong>{' '}
+                      ({proximoVooEmSolo.origem ?? '---'} →{' '}
+                      {proximoVooEmSolo.destino ?? '---'}) às{' '}
+                      <strong>
+                        {formatarHoraLocal(inicioProx.toISOString(), tzProx)}
+                      </strong>{' '}
+                      (hora local)
+                    </span>
+                  </div>
+                );
+              })()}
+          </div>
+        )}
+
+        {/* Bloco para Pernoite / Folga / Sobreaviso / Treinamento / Em solo */}
+        {status.estado !== 'voo' &&
+          status.estado !== 'deslocamento' &&
+          status.aeroportoAtual && (
+          <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-4 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                {status.aeroportoAtual.iata === 'CASA' ? (
+                  <Home className="w-4 h-4 text-emerald-500 shrink-0" />
+                ) : status.estado === 'sobreaviso' ? (
+                  <Building2 className="w-4 h-4 text-amber-500 shrink-0" />
+                ) : (
+                  <MapPin className="w-4 h-4 text-sky-500 shrink-0" />
+                )}
+                <div className="min-w-0">
+                  <span className="font-semibold block truncate">
+                    {status.estado === 'sobreaviso' &&
+                    status.aeroportoAtual.iata !== 'CASA'
+                      ? `${status.aeroportoAtual.nome}`
+                      : formatarCidadeEstado(status.aeroportoAtual)}
+                  </span>
+                  {status.estado === 'sobreaviso' &&
+                    status.aeroportoAtual.iata !== 'CASA' && (
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 block truncate">
+                        {formatarCidadeEstado(status.aeroportoAtual)} · Standby no aeroporto
+                      </span>
+                    )}
+                  {status.estado === 'sobreaviso' &&
+                    status.aeroportoAtual.iata === 'CASA' && (
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 block truncate">
+                        Standby em casa (HSB)
+                      </span>
+                    )}
+                </div>
+              </div>
+              <Badge variant="outline" className="shrink-0">
+                {status.estado === 'sobreaviso'
+                  ? standbyEmCasa
+                    ? 'Em casa · HSB'
+                    : `${status.aeroportoAtual.iata} · ${codigoStandby}`
+                  : status.aeroportoAtual.iata === 'CASA'
+                    ? 'Em casa'
+                    : status.aeroportoAtual.iata}
               </Badge>
             </div>
 

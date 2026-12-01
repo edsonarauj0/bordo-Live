@@ -6,7 +6,7 @@ import {
 import { parseRosterWithClaude } from '@/lib/parse-roster';
 
 const CREWTOPIA_PDF_REAL = `Crewtopia
-Tripulante: FELIPE COSTA
+Tripulante: MARINA COSTA
 Sat
 31
 Oct
@@ -248,7 +248,7 @@ describe('Processador Crewtopia PDF (escala real completa)', () => {
   it('extrai tripulante, ano 2026, todos os 27 voos, 3 voos Extra, sobreavisos, folgas e 6 pernoites', () => {
     const res = parseCrewtopiaRoster(CREWTOPIA_PDF_REAL);
     expect(res).not.toBeNull();
-    expect(res!.tripulante).toBe('FELIPE COSTA');
+    expect(res!.tripulante).toBe('MARINA COSTA');
     expect(res!.anoInferido).toBe(2026);
     expect(res!.mesReferencia).toBe('2026-11');
 
@@ -299,13 +299,13 @@ describe('Processador Crewtopia PDF (escala real completa)', () => {
     const parsed = await parseRosterWithClaude(CREWTOPIA_PDF_REAL);
     expect(parsed.formato).toBe('crewtopia');
     expect(parsed.mesReferencia).toBe('2026-11');
-    expect(parsed.tripulante).toBe('FELIPE COSTA');
+    expect(parsed.tripulante).toBe('MARINA COSTA');
     expect(parsed.eventos).toHaveLength(53); // 27 voos + 9 sobreavisos + 11 folgas + 6 pernoites
   });
 
   it('não infere pernoite quando há vários voos no mesmo dia mesmo com intervalo longo (>= 6h)', () => {
     const escalaMesmoDia = `Crewtopia
-Tripulante: FELIPE COSTA
+Tripulante: MARINA COSTA
 Fri 27 Nov
 Apresentação: 05:30
 LA 3260 GRU 06:00 GYN 07:30

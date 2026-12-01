@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { formatarCidadeEstado, getAeroporto } from '@/lib/airports';
+import {
+  formatarCidadeEstado,
+  getAeroporto,
+  getAeroportosDaBase,
+} from '@/lib/airports';
 import {
   calcularMudancasImportacao,
   calcularResumoMes,
@@ -11,7 +15,10 @@ import {
   getMesesJanela,
   getMesReferencia,
   getStatus,
+  isSlugValido,
+  isSobreavisoEmCasa,
   mesclarEventosDeMeses,
+  normalizarSlug,
   selecionarMesResumo,
 } from '@/lib/status';
 import type { EventoEscala } from '@/lib/types';
@@ -86,14 +93,22 @@ describe('getStatus', () => {
     expect(res.proximoEvento?.id).toBe('voo-2');
   });
 
-  it('retorna folga em casa (São Vicente) após o retorno para a base', () => {
-    const res = getStatus(EVENTOS_BASE, new Date('2026-11-13T12:00:00Z'));
-    expect(res.estado).toBe('folga');
-    expect(res.aeroportoAtual?.iata).toBe('CASA');
-    expect(res.aeroportoAtual?.cidade).toBe('São Vicente');
+  it('retorna folga em casa usando a cidade configurada pelo tripulante (ou a base como padrão)', () => {
+    const padrao = getStatus(EVENTOS_BASE, new Date('2026-11-13T12:00:00Z'));
+    expect(padrao.estado).toBe('folga');
+    expect(padrao.aeroportoAtual?.iata).toBe('CASA');
+    expect(padrao.aeroportoAtual?.cidade).toBe('Guarulhos');
+
+    const personalizado = getStatus(EVENTOS_BASE, new Date('2026-11-13T12:00:00Z'), {
+      cidadeCasa: 'Santos',
+      estadoCasa: 'SP',
+    });
+    expect(personalizado.estado).toBe('folga');
+    expect(personalizado.aeroportoAtual?.iata).toBe('CASA');
+    expect(personalizado.aeroportoAtual?.cidade).toBe('Santos');
   });
 
-  it('posiciona HSB em casa (São Vicente) e ASB no aeroporto', () => {
+  it('posiciona HSB em casa e ASB no aeroporto para qualquer base configurada', () => {
     const eventosStandby: EventoEscala[] = [
       {
         id: 'hsb-1',
@@ -115,10 +130,13 @@ describe('getStatus', () => {
       },
     ];
 
-    const hsb = getStatus(eventosStandby, new Date('2026-11-15T05:00:00Z'));
+    const hsb = getStatus(eventosStandby, new Date('2026-11-15T05:00:00Z'), {
+      cidadeCasa: 'Campinas',
+      estadoCasa: 'SP',
+    });
     expect(hsb.estado).toBe('sobreaviso');
     expect(hsb.aeroportoAtual?.iata).toBe('CASA');
-    expect(hsb.aeroportoAtual?.cidade).toBe('São Vicente');
+    expect(hsb.aeroportoAtual?.cidade).toBe('Campinas');
 
     const asb = getStatus(eventosStandby, new Date('2026-11-15T14:00:00Z'));
     expect(asb.estado).toBe('sobreaviso');
@@ -468,7 +486,7 @@ describe('Continuidade entre meses (importação antecipada do próximo mês)', 
     expect(mesPorEventoId['2026-11-26-01-la3847']).toBe('2026-11');
     expect(mesPorEventoId['2026-12-01-01-hsb']).toBe('2026-12');
 
-    // Em 26/11 01:06 BRT (04:06Z), Felipe segue de pernoite em Manaus
+    // Em 26/11 01:06 BRT (04:06Z), tripulante segue de pernoite em Manaus
     const statusHoje = getStatus(eventos, new Date('2026-11-26T04:06:00Z'));
     expect(statusHoje.estado).toBe('pernoite');
     expect(statusHoje.aeroportoAtual?.iata).toBe('MAO');
@@ -526,5 +544,132 @@ describe('Continuidade entre meses (importação antecipada do próximo mês)', 
         '2026-11'
       )
     ).toBe('2026-12');
+  });
+});
+
+describe('Multiusuário BordoLive (slugs e bases operacionais)', () => {
+  it('normaliza e valida slugs de tripulantes bloqueando rotas reservadas', () => {
+    expect(normalizarSlug('Marina Costa')).toBe('marina-costa');
+    expect(normalizarSlug('João Ávila!!')).toBe('joao-avila');
+    expect(isSlugValido('marina-costa')).toBe(true);
+    expect(isSlugValido('painel')).toBe(false);
+    expect(isSlugValido('admin')).toBe(false);
+    expect(isSlugValido('a')).toBe(false);
+  });
+
+  it('agrupa aeroportos da mesma região metropolitana como base do tripulante', () => {
+    expect(getAeroportosDaBase('GRU')).toEqual(['GRU', 'CGH', 'VCP']);
+    expect(getAeroportosDaBase('SDU')).toEqual(['GIG', 'SDU']);
+    expect(getAeroportosDaBase('BSB')).toEqual(['BSB']);
+  });
+
+  it('diferencia standby em casa (HSB) de standby no aeroporto (ASB)', () => {
+    expect(
+      isSobreavisoEmCasa({
+        id: 'hsb',
+        tipo: 'sobreaviso',
+        codigoAtividade: 'HSB',
+        inicioUtc: '2026-11-10T10:00:00Z',
+        fimUtc: '2026-11-10T16:00:00Z',
+      })
+    ).toBe(true);
+
+    expect(
+      isSobreavisoEmCasa({
+        id: 'asb',
+        tipo: 'sobreaviso',
+        codigoAtividade: 'ASB',
+        origem: 'CGH',
+        destino: 'CGH',
+        inicioUtc: '2026-11-10T10:00:00Z',
+        fimUtc: '2026-11-10T16:00:00Z',
+      })
+    ).toBe(false);
+  });
+
+  it('ativa estado de deslocamento até a base antes do primeiro voo saindo de casa', () => {
+    const eventos: EventoEscala[] = [
+      {
+        id: 'folga-antes',
+        tipo: 'folga',
+        origem: 'GRU',
+        destino: 'GRU',
+        inicioUtc: '2026-11-10T03:00:00Z',
+        fimUtc: '2026-11-10T21:00:00Z',
+      },
+      {
+        id: 'primeiro-voo',
+        tipo: 'voo',
+        origem: 'CGH',
+        destino: 'SDU',
+        inicioUtc: '2026-11-10T22:00:00Z',
+        fimUtc: '2026-11-10T23:00:00Z',
+        numeroVoo: 'LA3900',
+      },
+    ];
+
+    const cfg = {
+      baseIata: 'GRU',
+      cidadeCasa: 'São Paulo',
+      estadoCasa: 'SP',
+      latCasa: -23.5505,
+      lngCasa: -46.6333,
+      tempoDeslocamentoMinutos: 120,
+    };
+
+    // 2h30 antes do voo (19:30Z): ainda de folga em casa
+    const antes = getStatus(eventos, new Date('2026-11-10T19:30:00Z'), cfg);
+    expect(antes.estado).toBe('folga');
+    expect(antes.aeroportoAtual?.iata).toBe('CASA');
+
+    // 1h antes do voo (21:00Z): metade do trajeto (50%) rumo a CGH
+    const noTrajeto = getStatus(eventos, new Date('2026-11-10T21:00:00Z'), cfg);
+    expect(noTrajeto.estado).toBe('deslocamento');
+    expect(noTrajeto.progresso).toBe(50);
+    expect(noTrajeto.origemAeroporto?.iata).toBe('CASA');
+    expect(noTrajeto.destinoAeroporto?.iata).toBe('CGH');
+    expect(noTrajeto.proximoEvento?.id).toBe('primeiro-voo');
+    expect(noTrajeto.rota).not.toBeNull();
+
+    // 1h30 antes do voo (20:30Z), mesmo sobrepondo o final da folga: já entra em trajeto
+    const saindoDaFolga = getStatus(
+      eventos,
+      new Date('2026-11-10T20:30:00Z'),
+      cfg
+    );
+    expect(saindoDaFolga.estado).toBe('deslocamento');
+    expect(saindoDaFolga.progresso).toBe(25);
+  });
+
+  it('não ativa deslocamento em conexão em solo na base ou pernoite fora da base', () => {
+    const eventosConexao: EventoEscala[] = [
+      {
+        id: 'voo-1',
+        tipo: 'voo',
+        origem: 'GIG',
+        destino: 'GRU',
+        inicioUtc: '2026-11-10T14:00:00Z',
+        fimUtc: '2026-11-10T15:00:00Z',
+        numeroVoo: 'LA3001',
+      },
+      {
+        id: 'voo-2',
+        tipo: 'voo',
+        origem: 'GRU',
+        destino: 'POA',
+        inicioUtc: '2026-11-10T17:00:00Z',
+        fimUtc: '2026-11-10T18:40:00Z',
+        numeroVoo: 'LA3002',
+      },
+    ];
+
+    // Entre dois voos no mesmo dia na base -> em-solo (não deslocamento saindo de casa)
+    const emConexao = getStatus(
+      eventosConexao,
+      new Date('2026-11-10T16:00:00Z'),
+      { baseIata: 'GRU', tempoDeslocamentoMinutos: 120 }
+    );
+    expect(emConexao.estado).toBe('em-solo');
+    expect(emConexao.aeroportoAtual?.iata).toBe('GRU');
   });
 });

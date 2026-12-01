@@ -15,13 +15,19 @@ import { Crosshair, LocateFixed, Maximize2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { formatarCidadeEstado } from '@/lib/airports';
-import type { PosicaoAoVivo, StatusFelipe } from '@/lib/types';
+import { isSobreavisoEmCasa } from '@/lib/status';
+import type {
+  EstiloAvatar,
+  PosicaoAoVivo,
+  StatusTripulante,
+} from '@/lib/types';
 import { Caricatura } from './Caricatura';
 
 interface MapaProps {
-  status: StatusFelipe;
+  status: StatusTripulante;
   posicaoAoVivo: PosicaoAoVivo | null;
-  nomePiloto?: string;
+  nomeExibicao?: string;
+  estiloAvatar?: EstiloAvatar;
   darkMode?: boolean;
 }
 
@@ -38,25 +44,25 @@ function getMapStyleUrl(darkMode: boolean): string {
     : 'https://tiles.openfreemap.org/styles/liberty';
 }
 
-function calcularLigacaoUsuarioFelipe(
+function calcularLigacaoUsuarioTripulante(
   eu: [number, number],
-  felipe: [number, number]
+  tripulante: [number, number]
 ): {
   linha: GeoJSON.Feature<GeoJSON.LineString>;
   distanciaKm: number;
 } {
   const mesmoLugar =
-    Math.abs(eu[0] - felipe[0]) < 0.0005 &&
-    Math.abs(eu[1] - felipe[1]) < 0.0005;
+    Math.abs(eu[0] - tripulante[0]) < 0.0005 &&
+    Math.abs(eu[1] - tripulante[1]) < 0.0005;
 
   if (mesmoLugar) {
     return {
-      linha: lineString([eu, felipe]),
+      linha: lineString([eu, tripulante]),
       distanciaKm: 0,
     };
   }
 
-  const gc = greatCircle(point(eu), point(felipe), { npoints: 60 });
+  const gc = greatCircle(point(eu), point(tripulante), { npoints: 60 });
   const linha: GeoJSON.Feature<GeoJSON.LineString> =
     gc.geometry.type === 'LineString'
       ? (gc as GeoJSON.Feature<GeoJSON.LineString>)
@@ -69,7 +75,8 @@ function calcularLigacaoUsuarioFelipe(
 export default function Mapa({
   status,
   posicaoAoVivo,
-  nomePiloto = 'Felipe',
+  nomeExibicao = 'Tripulante',
+  estiloAvatar = 'comissario',
   darkMode = false,
 }: MapaProps) {
   const mapRef = useRef<MapRef | null>(null);
@@ -103,7 +110,7 @@ export default function Mapa({
 
   const ligacaoComigo = useMemo(() => {
     if (!minhaPosicao) return null;
-    return calcularLigacaoUsuarioFelipe(minhaPosicao, coordenadaAtiva);
+    return calcularLigacaoUsuarioTripulante(minhaPosicao, coordenadaAtiva);
   }, [minhaPosicao, coordenadaAtiva]);
 
   const enquadrarPontos = useCallback(
@@ -169,7 +176,7 @@ export default function Mapa({
     if (!map) return;
 
     if (
-      status.estado === 'voo' &&
+      (status.estado === 'voo' || status.estado === 'deslocamento') &&
       status.origemAeroporto &&
       status.destinoAeroporto
     ) {
@@ -179,7 +186,7 @@ export default function Mapa({
           [status.destinoAeroporto.lng, status.destinoAeroporto.lat],
           coordenadaAtiva,
         ],
-        6
+        status.estado === 'deslocamento' ? 12 : 6
       );
       return;
     }
@@ -312,15 +319,15 @@ export default function Mapa({
           </>
         )}
 
-        {/* Linha pontilhada ligando Você ↔ Felipe para dar noção real de distância */}
+        {/* Linha pontilhada ligando Você ↔ Tripulante para dar noção real de distância */}
         {ligacaoComigo && ligacaoComigo.distanciaKm >= 0.3 && (
           <Source
-            id="linha-usuario-felipe"
+            id="linha-usuario-tripulante"
             type="geojson"
             data={ligacaoComigo.linha}
           >
             <Layer
-              id="linha-usuario-felipe-layer"
+              id="linha-usuario-tripulante-layer"
               type="line"
               paint={{
                 'line-color': darkMode ? '#f472b6' : '#ec4899',
@@ -332,8 +339,10 @@ export default function Mapa({
           </Source>
         )}
 
-        {/* Marcador do aeroporto de origem */}
-        {status.origemAeroporto && status.estado === 'voo' && (
+        {/* Marcador do aeroporto de origem (voo) ou casa (trajeto) */}
+        {status.origemAeroporto &&
+          (status.estado === 'voo' ||
+            (status.estado === 'deslocamento' && status.rota)) && (
           <Marker
             longitude={status.origemAeroporto.lng}
             latitude={status.origemAeroporto.lat}
@@ -342,14 +351,18 @@ export default function Mapa({
             <div className="flex flex-col items-center">
               <span className="w-3 h-3 rounded-full bg-sky-600 ring-4 ring-sky-500/30" />
               <span className="mt-1 px-1.5 py-0.5 rounded bg-white/95 dark:bg-slate-900/95 text-[10px] font-bold tracking-wide text-slate-800 dark:text-slate-100 shadow border border-slate-200 dark:border-slate-700 whitespace-nowrap">
-                {status.origemAeroporto.iata} · {formatarCidadeEstado(status.origemAeroporto)}
+                {status.origemAeroporto.iata === 'CASA'
+                  ? `Em casa · ${formatarCidadeEstado(status.origemAeroporto)}`
+                  : `${status.origemAeroporto.iata} · ${formatarCidadeEstado(status.origemAeroporto)}`}
               </span>
             </div>
           </Marker>
         )}
 
-        {/* Marcador do aeroporto de destino */}
-        {status.destinoAeroporto && status.estado === 'voo' && (
+        {/* Marcador do aeroporto de destino (voo ou trajeto até a base) */}
+        {status.destinoAeroporto &&
+          (status.estado === 'voo' ||
+            (status.estado === 'deslocamento' && status.rota)) && (
           <Marker
             longitude={status.destinoAeroporto.lng}
             latitude={status.destinoAeroporto.lat}
@@ -383,7 +396,7 @@ export default function Mapa({
           </Marker>
         )}
 
-        {/* Caricatura do Felipe na posição atual (ao vivo ou estimada) */}
+        {/* Avatar do tripulante na posição atual (ao vivo ou estimada) */}
         <Marker
           longitude={coordenadaAtiva[0]}
           latitude={coordenadaAtiva[1]}
@@ -391,15 +404,26 @@ export default function Mapa({
         >
           <Caricatura
             estado={status.estado}
-            nome={nomePiloto}
+            nome={nomeExibicao}
             rumo={rumoAtivo}
             fonte={posicaoAoVivo?.fonte ?? 'estimada'}
             numeroVoo={status.eventoAtual?.numeroVoo}
+            subtitulo={
+              status.estado === 'sobreaviso'
+                ? status.aeroportoAtual?.iata === 'CASA' ||
+                  isSobreavisoEmCasa(status.eventoAtual)
+                  ? 'HSB · Em casa'
+                  : `${status.eventoAtual?.codigoAtividade?.toUpperCase() || 'ASB'} · ${status.aeroportoAtual?.iata ?? 'Aeroporto'}`
+                : status.estado === 'deslocamento' && status.destinoAeroporto
+                  ? `Indo p/ ${status.destinoAeroporto.iata}`
+                  : undefined
+            }
+            estiloAvatar={estiloAvatar}
           />
         </Marker>
       </Map>
 
-      {/* Botões flutuantes inferiores: achar Felipe + mostrar minha posição / ver nós dois */}
+      {/* Botões flutuantes inferiores: achar tripulante + mostrar minha posição / ver nós dois */}
       <div className="absolute bottom-3 left-3 sm:bottom-4 sm:left-4 z-10 flex flex-wrap items-center gap-1.5 sm:gap-2 max-w-[calc(100%-1.5rem)]">
         <Button
           size="sm"
@@ -408,8 +432,8 @@ export default function Mapa({
           className="h-8 px-2.5 sm:px-3 text-xs bg-white/95 dark:bg-slate-900/95 backdrop-blur shadow-md"
         >
           <Crosshair className="w-3.5 h-3.5" />
-          <span className="sm:hidden">Localizar {nomePiloto}</span>
-          <span className="hidden sm:inline">Centralizar em {nomePiloto}</span>
+          <span className="sm:hidden">Localizar {nomeExibicao}</span>
+          <span className="hidden sm:inline">Centralizar em {nomeExibicao}</span>
         </Button>
 
         {minhaPosicao ? (
@@ -436,7 +460,7 @@ export default function Mapa({
         )}
       </div>
 
-      {/* Legendas no topo esquerdo: fonte ADS-B + distância Você ↔ Felipe */}
+      {/* Legendas no topo esquerdo: fonte ADS-B + distância Você ↔ Tripulante */}
       <div className="absolute top-2.5 left-2.5 sm:top-3 sm:left-3 z-10 flex flex-col items-start gap-1.5 max-w-[calc(100%-3.5rem)]">
         {status.estado === 'voo' && (
           <div className="truncate max-w-full rounded-full px-2.5 sm:px-3 py-1 text-[11px] sm:text-xs font-medium bg-white/92 dark:bg-slate-900/92 backdrop-blur border border-slate-200 dark:border-slate-700 shadow-sm flex items-center gap-1.5 sm:gap-2">
@@ -461,7 +485,7 @@ export default function Mapa({
             <span className="truncate">
               {ligacaoComigo.distanciaKm < 1
                 ? 'Distância aproximada: menos de 1 km'
-                : `Você ↔ ${nomePiloto}: ${Math.round(
+                : `Você ↔ ${nomeExibicao}: ${Math.round(
                     ligacaoComigo.distanciaKm
                   ).toLocaleString('pt-BR')} km`}
             </span>

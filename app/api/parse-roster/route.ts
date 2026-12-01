@@ -1,9 +1,11 @@
 import { NextResponse } from 'next/server';
 import { extractText } from 'unpdf';
+import { getAeroportosDaBase } from '@/lib/airports';
 import {
+  obterPerfilPorUid,
   publicarEscalaNoFirestore,
   salvarPdfNoStorageServer,
-  verifyAdminRequest,
+  verifyUserRequest,
 } from '@/lib/firebase-admin';
 import { parseRosterWithClaude } from '@/lib/parse-roster';
 
@@ -11,7 +13,7 @@ export const runtime = 'nodejs';
 export const maxDuration = 60;
 
 export async function POST(request: Request) {
-  const auth = await verifyAdminRequest(request);
+  const auth = await verifyUserRequest(request);
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
@@ -29,6 +31,7 @@ export async function POST(request: Request) {
     let modoPublicacao: 'atualizar-futuros' | 'substituir' | 'complementar' =
       'atualizar-futuros';
     let ativarMes = true;
+    let baseIataOverride: string | undefined;
 
     if (contentType.includes('multipart/form-data')) {
       const formData = await request.formData();
@@ -40,6 +43,7 @@ export async function POST(request: Request) {
       const salvarField = formData.get('salvarNoFirebase');
       const modoField = formData.get('modo');
       const ativarField = formData.get('ativarMes');
+      const baseField = formData.get('baseIata');
 
       if (typeof mesField === 'string' && /^\d{4}-\d{2}$/.test(mesField)) {
         mesHint = mesField;
@@ -65,6 +69,9 @@ export async function POST(request: Request) {
       }
       if (typeof ativarField === 'string') {
         ativarMes = ativarField !== 'false';
+      }
+      if (typeof baseField === 'string' && /^[A-Za-z]{3}$/.test(baseField.trim())) {
+        baseIataOverride = baseField.trim().toUpperCase();
       }
 
       if (!file || !(file instanceof File)) {
@@ -97,6 +104,7 @@ export async function POST(request: Request) {
         salvarNoFirebase?: boolean;
         modo?: 'atualizar-futuros' | 'substituir' | 'complementar';
         ativarMes?: boolean;
+        baseIata?: string;
       };
       textoExtraido = body.texto ?? '';
       if (body.mes && /^\d{4}-\d{2}$/.test(body.mes)) mesHint = body.mes;
@@ -118,6 +126,9 @@ export async function POST(request: Request) {
         modoPublicacao = body.modo;
       }
       if (typeof body.ativarMes === 'boolean') ativarMes = body.ativarMes;
+      if (body.baseIata && /^[A-Za-z]{3}$/.test(body.baseIata.trim())) {
+        baseIataOverride = body.baseIata.trim().toUpperCase();
+      }
     }
 
     if (!textoExtraido.trim()) {
@@ -130,17 +141,24 @@ export async function POST(request: Request) {
       );
     }
 
+    // Usa a base configurada no perfil do tripulante para inferência precisa de pernoites
+    const perfil = !auth.demo ? await obterPerfilPorUid(auth.uid) : null;
+    const baseIata = baseIataOverride || perfil?.baseIata || 'GRU';
+    const aeroportosBase = getAeroportosDaBase(baseIata);
+
     const resultado = await parseRosterWithClaude(textoExtraido, mesHint, {
       anoReferencia,
       fusoHorarioPdf,
       inferirPernoites,
+      aeroportosBase,
     });
 
-    // Arquiva o PDF original no Firebase Storage pelo servidor (sem erro de CORS no localhost)
+    // Arquiva o PDF original no Firebase Storage pelo servidor, isolado por UID
     let storageInfo: { salvo: boolean; caminho?: string; erro?: string } | null =
       null;
     if (pdfBuffer && !auth.demo) {
       storageInfo = await salvarPdfNoStorageServer({
+        uid: auth.uid,
         mes: resultado.mesReferencia,
         buffer: pdfBuffer,
         nomeOriginal: pdfFileName,
@@ -152,6 +170,7 @@ export async function POST(request: Request) {
     > | null = null;
     if (salvarNoFirebase && resultado.eventos.length > 0) {
       publicacao = await publicarEscalaNoFirestore({
+        uid: auth.uid,
         mes: resultado.mesReferencia,
         modo: modoPublicacao,
         ativarMes,

@@ -144,7 +144,7 @@ async function consultarAdsbEndpoint(
     const res = await fetch(url, {
       headers: {
         Accept: 'application/json',
-        'User-Agent': 'onde-esta-felipe/1.0',
+        'User-Agent': 'bordolive/1.0',
       },
       signal: AbortSignal.timeout(7000),
       next: { revalidate: 60 },
@@ -241,7 +241,8 @@ async function buscarPorCallsign(
 export async function buscarPosicaoAoVivo(
   evento: EventoEscala,
   agora: Date = new Date(),
-  onIcaoResolved?: (icao24: string, callsign?: string) => Promise<void>
+  onIcaoResolved?: (icao24: string, callsign?: string) => Promise<void>,
+  cachePrefix = 'global'
 ): Promise<PosicaoAoVivo> {
   // 1. Fora da janela do voo: usa somente a escala
   if (!estaNaJanelaOpenSky(evento, agora)) {
@@ -252,14 +253,15 @@ export async function buscarPosicaoAoVivo(
     };
   }
 
-  // 2. Cache em memória de 60s
-  const cached = posicaoCache.get(evento.id);
+  // 2. Cache em memória de 60s (isolado por tripulante/escopo)
+  const posCacheKey = `${cachePrefix}:${evento.id}`;
+  const cached = posicaoCache.get(posCacheKey);
   if (cached && cached.expiresAtMs > Date.now()) {
     return cached.data;
   }
 
   // 3. Tenta primeiro por icao24 (do evento ou cache de resolução)
-  const cacheKey = `${evento.id}:${evento.numeroVoo ?? ''}`;
+  const cacheKey = `${posCacheKey}:${evento.numeroVoo ?? ''}`;
   const icaoCached = icaoResolutionCache.get(cacheKey);
   const icao24Conhecido =
     evento.icao24?.trim().toLowerCase() ||
@@ -300,7 +302,7 @@ export async function buscarPosicaoAoVivo(
   }
 
   if (aoVivo) {
-    posicaoCache.set(evento.id, {
+    posicaoCache.set(posCacheKey, {
       data: aoVivo,
       expiresAtMs: Date.now() + POSICAO_CACHE_TTL_MS,
     });
@@ -315,7 +317,7 @@ export async function buscarPosicaoAoVivo(
     atualizadoEm: agora.toISOString(),
   };
 
-  posicaoCache.set(evento.id, {
+  posicaoCache.set(posCacheKey, {
     data: estimada,
     expiresAtMs: Date.now() + POSICAO_CACHE_TTL_MS,
   });

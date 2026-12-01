@@ -1,5 +1,5 @@
 import airportsData from '@/data/airports.json';
-import type { Aeroporto } from './types';
+import type { Aeroporto, ConfiguracoesApp } from './types';
 
 const airportsList = airportsData as Aeroporto[];
 
@@ -13,21 +13,56 @@ for (const airport of airportsList) {
 
 export const AEROPORTO_PADRAO: Aeroporto = byIata.get('GRU')!;
 
+const GRUPOS_BASE_METRO: string[][] = [
+  ['GRU', 'CGH', 'VCP'], // Grande São Paulo / Campinas
+  ['GIG', 'SDU'],        // Rio de Janeiro
+  ['CNF', 'PLU'],        // Belo Horizonte
+];
+
 /**
- * Localização "Em casa" do Felipe (São Vicente, SP — Parque São Vicente).
- * Usada em folgas (DO/DR/OFF), intervalos na base e sobreaviso em casa (HSB).
+ * Retorna todos os aeroportos considerados "base" para o tripulante
+ * (inclui aeroportos da mesma região metropolitana, como GRU/CGH/VCP em SP ou GIG/SDU no RJ).
  */
-export const CASA_FELIPE: Aeroporto = {
-  iata: 'CASA',
-  icao: 'CASA',
-  nome: 'Em casa · São Vicente',
-  cidade: 'São Vicente',
-  estado: 'SP',
-  pais: 'Brasil',
-  lat: -23.961,
-  lng: -46.3946,
-  tz: 'America/Sao_Paulo',
-};
+export function getAeroportosDaBase(baseIata?: string | null): string[] {
+  const baseUpper = (baseIata || 'GRU').trim().toUpperCase();
+  const grupo = GRUPOS_BASE_METRO.find((g) => g.includes(baseUpper));
+  return grupo ? [...grupo] : [baseUpper];
+}
+
+/**
+ * Constrói o local "Em casa" personalizado de cada tripulante.
+ * Quando o tripulante configura cidade/coordenadas de residência, usa esses dados;
+ * caso contrário, utiliza a cidade do aeroporto base cadastrado.
+ */
+export function criarLocalCasa(
+  config: Partial<ConfiguracoesApp> | undefined,
+  base: Aeroporto = AEROPORTO_PADRAO
+): Aeroporto {
+  const cidade = config?.cidadeCasa?.trim() || base.cidade;
+  const estado = config?.cidadeCasa?.trim()
+    ? config?.estadoCasa?.trim() || undefined
+    : base.estado;
+  const lat =
+    typeof config?.latCasa === 'number' && Number.isFinite(config.latCasa)
+      ? config.latCasa
+      : base.lat;
+  const lng =
+    typeof config?.lngCasa === 'number' && Number.isFinite(config.lngCasa)
+      ? config.lngCasa
+      : base.lng;
+
+  return {
+    iata: 'CASA',
+    icao: 'CASA',
+    nome: `Em casa · ${cidade}`,
+    cidade,
+    estado,
+    pais: base.pais,
+    lat,
+    lng,
+    tz: base.tz,
+  };
+}
 
 /**
  * Formata "Cidade/UF" (ex.: "Vitória/ES", "Guarulhos/SP", "Lisboa/PT").

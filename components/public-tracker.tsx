@@ -13,6 +13,7 @@ import {
 } from 'firebase/firestore';
 import { fromZonedTime } from 'date-fns-tz';
 import {
+  ArrowLeft,
   Clock,
   Moon,
   Plane,
@@ -20,11 +21,19 @@ import {
   Settings,
   Sparkles,
   Sun,
+  UserPlus,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
 import { StatusCard } from '@/components/status-card';
 import { ProximosDias } from '@/components/proximos-dias';
 import { ResumoMesCard } from '@/components/resumo-mes';
@@ -36,11 +45,15 @@ import {
   isFirebaseClientConfigured,
 } from '@/lib/firebase';
 import {
-  lerConfigDemo,
   lerConviteAceito,
+  lerConvitesDemo,
   lerEventosPorMesDemo,
+  lerTema,
   limparConviteAceito,
+  obterContaDemoPorSlug,
+  obterSessaoDemo,
   salvarConviteAceito,
+  salvarTema,
 } from '@/lib/local-store';
 import {
   CONFIG_PADRAO,
@@ -53,8 +66,8 @@ import {
   selecionarMesResumo,
 } from '@/lib/status';
 import type {
-  ConfiguracoesApp,
   EventoEscala,
+  PerfilTripulante,
   PosicaoAoVivo,
 } from '@/lib/types';
 
@@ -70,12 +83,14 @@ const Mapa = dynamic(() => import('@/components/mapa/Mapa'), {
 
 type CenarioDemo =
   | 'tempo-real'
+  | 'deslocamento'
   | 'voo-estimado'
   | 'ao-vivo-sim'
   | 'em-solo'
   | 'pernoite'
   | 'folga'
-  | 'sobreaviso'
+  | 'sobreaviso-hsb'
+  | 'sobreaviso-asb'
   | 'treinamento'
   | 'vazio'
   | 'data-manual';
@@ -102,30 +117,40 @@ function parseDataHoraBrt(val: string): Date | null {
   return Number.isNaN(dt.getTime()) ? null : dt;
 }
 
-export function PublicTracker() {
+interface PublicTrackerProps {
+  slug: string;
+}
+
+export function PublicTracker({ slug }: PublicTrackerProps) {
   const firebaseAtivo = isFirebaseClientConfigured();
+  const slugLimpo = slug.trim().toLowerCase();
+  const isRadarDemo = slugLimpo === 'demo';
+  const modoLocal = !firebaseAtivo || isRadarDemo;
 
   const [eventosPorMes, setEventosPorMes] = useState<
     Record<string, EventoEscala[]>
   >({});
   const [mesResumoManual, setMesResumoManual] = useState<string | null>(null);
-  const [config, setConfig] = useState<ConfiguracoesApp>(CONFIG_PADRAO);
-  const [configCarregada, setConfigCarregada] = useState(false);
+  const [perfil, setPerfil] = useState<PerfilTripulante | null>(null);
+  const [naoEncontrado, setNaoEncontrado] = useState(false);
+  const [perfilCarregado, setPerfilCarregado] = useState(false);
   const [carregando, setCarregando] = useState(true);
   const [agora, setAgora] = useState<Date>(() => new Date());
   const [posicaoAoVivo, setPosicaoAoVivo] = useState<PosicaoAoVivo | null>(null);
   const [darkMode, setDarkMode] = useState(false);
   const [conviteAutorizado, setConviteAutorizado] = useState(false);
   const [validandoConvite, setValidandoConvite] = useState(true);
-  const [isAdminLogado, setIsAdminLogado] = useState(false);
+  const [usuarioLogadoUid, setUsuarioLogadoUid] = useState<string | null>(null);
   const [authVerificado, setAuthVerificado] = useState(!firebaseAtivo);
   const [modoSimulador, setModoSimulador] = useState(false);
   const [cenarioDemo, setCenarioDemo] = useState<CenarioDemo>('tempo-real');
   const [dataSimInput, setDataSimInput] = useState('07/11/2026 14:00');
 
-  // Verifica se já há um administrador logado no Firebase Auth (dispensa tela de convite)
+  // Verifica se o visitante é um tripulante logado (se for o dono do radar, dispensa convite)
   useEffect(() => {
     if (!firebaseAtivo) {
+      const sessao = obterSessaoDemo();
+      setUsuarioLogadoUid(sessao?.uid ?? null);
       setAuthVerificado(true);
       return;
     }
@@ -134,17 +159,8 @@ export function PublicTracker() {
       setAuthVerificado(true);
       return;
     }
-    const unsub = onAuthStateChanged(auth, async (u) => {
-      if (u) {
-        try {
-          const token = await u.getIdTokenResult();
-          setIsAdminLogado(token.claims.admin === true);
-        } catch {
-          setIsAdminLogado(false);
-        }
-      } else {
-        setIsAdminLogado(false);
-      }
+    const unsub = onAuthStateChanged(auth, (u) => {
+      setUsuarioLogadoUid(u?.uid ?? null);
       setAuthVerificado(true);
     });
     return () => unsub();
@@ -152,7 +168,7 @@ export function PublicTracker() {
 
   // Tema escuro + detecção de ?simular=1 na URL
   useEffect(() => {
-    const saved = window.localStorage.getItem('oef_theme');
+    const saved = lerTema();
     const prefersDark =
       saved === 'dark' ||
       (!saved && window.matchMedia('(prefers-color-scheme: dark)').matches);
@@ -169,16 +185,93 @@ export function PublicTracker() {
     setDarkMode((prev) => {
       const next = !prev;
       document.documentElement.classList.toggle('dark', next);
-      window.localStorage.setItem('oef_theme', next ? 'dark' : 'light');
+      salvarTema(next ? 'dark' : 'light');
       return next;
     });
   };
+
+  // Carrega o perfil do tripulante pelo slug
+  useEffect(() => {
+    setNaoEncontrado(false);
+    setPerfilCarregado(false);
+    setCarregando(true);
+
+    if (modoLocal) {
+      const conta = obterContaDemoPorSlug(slugLimpo);
+      if (!conta) {
+        setPerfil(null);
+        setNaoEncontrado(true);
+        setPerfilCarregado(true);
+        setCarregando(false);
+        return;
+      }
+      setPerfil(conta.perfil);
+      setEventosPorMes(lerEventosPorMesDemo(conta.uid));
+      setPerfilCarregado(true);
+      setCarregando(false);
+      return;
+    }
+
+    let cancelado = false;
+    let unsubPerfil: (() => void) | null = null;
+
+    fetch(`/api/tripulantes/${encodeURIComponent(slugLimpo)}`, {
+      cache: 'no-store',
+    })
+      .then(async (r) => {
+        if (!r.ok) return null;
+        const data = (await r.json()) as { perfil?: PerfilTripulante };
+        return data.perfil ?? null;
+      })
+      .then((found) => {
+        if (cancelado) return;
+        if (!found) {
+          setPerfil(null);
+          setNaoEncontrado(true);
+          setPerfilCarregado(true);
+          setCarregando(false);
+          return;
+        }
+
+        setPerfil({ ...CONFIG_PADRAO, ...found, uid: found.uid });
+        setPerfilCarregado(true);
+
+        const db = getFirebaseDb();
+        if (db) {
+          unsubPerfil = onSnapshot(
+            doc(db, 'tripulantes', found.uid),
+            (snap) => {
+              if (snap.exists()) {
+                setPerfil({
+                  ...CONFIG_PADRAO,
+                  ...(snap.data() as Partial<PerfilTripulante>),
+                  uid: found.uid,
+                });
+              }
+            },
+            () => {}
+          );
+        }
+      })
+      .catch(() => {
+        if (!cancelado) {
+          setNaoEncontrado(true);
+          setPerfilCarregado(true);
+          setCarregando(false);
+        }
+      });
+
+    return () => {
+      cancelado = true;
+      if (unsubPerfil) unsubPerfil();
+    };
+  }, [modoLocal, slugLimpo]);
 
   // Verifica e REVALIDA convite via query string (?convite=CODIGO) ou localStorage no servidor
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const codeParam = params.get('convite')?.trim().toUpperCase();
-    const saved = lerConviteAceito()?.trim().toUpperCase() || null;
+    const saved = lerConviteAceito(slugLimpo)?.trim().toUpperCase() || null;
     const codigoParaValidar = codeParam || saved;
 
     if (!codigoParaValidar) {
@@ -187,20 +280,37 @@ export function PublicTracker() {
       return;
     }
 
+    if (modoLocal) {
+      const conta = obterContaDemoPorSlug(slugLimpo);
+      const lista = conta ? lerConvitesDemo(conta.uid) : [];
+      const valido = lista.some(
+        (c) => c.codigo.toUpperCase() === codigoParaValidar && c.ativo
+      );
+      if (valido) {
+        salvarConviteAceito(codigoParaValidar, slugLimpo);
+        setConviteAutorizado(true);
+      } else {
+        limparConviteAceito(slugLimpo);
+        setConviteAutorizado(false);
+      }
+      setValidandoConvite(false);
+      return;
+    }
+
     let cancelado = false;
     const validar = async (codigo: string) => {
       try {
         const res = await fetch(
-          `/api/convites?code=${encodeURIComponent(codigo)}`,
+          `/api/convites?slug=${encodeURIComponent(slugLimpo)}&code=${encodeURIComponent(codigo)}`,
           { cache: 'no-store' }
         );
         const data = (await res.json()) as { valido?: boolean };
         if (cancelado) return;
         if (data.valido) {
-          salvarConviteAceito(codigo);
+          salvarConviteAceito(codigo, slugLimpo);
           setConviteAutorizado(true);
         } else {
-          limparConviteAceito();
+          limparConviteAceito(slugLimpo);
           setConviteAutorizado(false);
         }
       } catch {
@@ -214,86 +324,33 @@ export function PublicTracker() {
     return () => {
       cancelado = true;
     };
-  }, []);
+  }, [modoLocal, slugLimpo]);
 
-  // Leitura em tempo real das configurações (API + Firestore onSnapshot) ou modo demo local
-  useEffect(() => {
-    if (!firebaseAtivo) {
-      setConfig(lerConfigDemo());
-      setEventosPorMes(lerEventosPorMesDemo());
-      setConfigCarregada(true);
-      setCarregando(false);
-      return;
-    }
-
-    let cancelado = false;
-
-    // 1. Busca inicial via servidor (/api/configuracoes) — garante leitura mesmo se o snapshot demorar
-    fetch('/api/configuracoes', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { config?: Partial<ConfiguracoesApp> } | null) => {
-        if (cancelado) return;
-        if (data?.config) {
-          setConfig({ ...CONFIG_PADRAO, ...data.config });
-        }
-        setConfigCarregada(true);
-      })
-      .catch(() => {
-        if (!cancelado) setConfigCarregada(true);
-      });
-
-    // 2. Assinatura em tempo real no Firestore
-    const db = getFirebaseDb();
-    if (!db) {
-      setConfigCarregada(true);
-      setCarregando(false);
-      return;
-    }
-
-    const unsubConfig = onSnapshot(
-      doc(db, 'configuracoes', 'app'),
-      (snap) => {
-        if (snap.exists()) {
-          setConfig({
-            ...CONFIG_PADRAO,
-            ...(snap.data() as Partial<ConfiguracoesApp>),
-          });
-        }
-        setConfigCarregada(true);
-      },
-      () => {
-        setConfigCarregada(true);
-        setCarregando(false);
-      }
-    );
-
-    return () => {
-      cancelado = true;
-      unsubConfig();
-    };
-  }, [firebaseAtivo]);
-
+  const config = useMemo(
+    () => perfil ?? { ...CONFIG_PADRAO, uid: 'none', slug: slugLimpo },
+    [perfil, slugLimpo]
+  );
+  const ehDono = Boolean(perfil && usuarioLogadoUid === perfil.uid);
   const acessoLiberado =
-    !config.exigirConvite || conviteAutorizado || isAdminLogado;
+    !config.exigirConvite || conviteAutorizado || ehDono;
 
   const dataReferenciaJanela = useMemo(() => {
-    const simuladorAtivo = !firebaseAtivo || modoSimulador;
+    const simuladorAtivo = modoLocal || modoSimulador;
     if (simuladorAtivo && cenarioDemo === 'data-manual') {
       const parsed = parseDataHoraBrt(dataSimInput);
       if (parsed) return parsed;
     }
     return agora;
-  }, [firebaseAtivo, modoSimulador, cenarioDemo, dataSimInput, agora]);
+  }, [modoLocal, modoSimulador, cenarioDemo, dataSimInput, agora]);
 
   const mesesJanelaKey = useMemo(
     () => getMesesJanela(dataReferenciaJanela, config.mesAtivo).join(','),
     [dataReferenciaJanela, config.mesAtivo]
   );
 
-  // Carrega a janela de meses (anterior, atual e próximo + mês ativo) para preservar o histórico de hoje
-  // e dar continuidade automática na virada do mês (ex.: novembro + dezembro juntos)
+  // Carrega a janela de meses da escala do tripulante no Firestore
   useEffect(() => {
-    if (!firebaseAtivo || !configCarregada || !authVerificado) return;
+    if (modoLocal || !perfilCarregado || !authVerificado || !perfil) return;
     if (!acessoLiberado) return;
     const db = getFirebaseDb();
     if (!db) return;
@@ -312,7 +369,7 @@ export function PublicTracker() {
     const carregados = new Set<string>();
     const unsubs = mesesJanela.map((mes) => {
       const q = query(
-        collection(db, 'escalas', mes, 'eventos'),
+        collection(db, 'tripulantes', perfil.uid, 'escalas', mes, 'eventos'),
         orderBy('inicioUtc', 'asc')
       );
 
@@ -342,9 +399,10 @@ export function PublicTracker() {
       for (const unsub of unsubs) unsub();
     };
   }, [
-    firebaseAtivo,
-    configCarregada,
+    modoLocal,
+    perfilCarregado,
     authVerificado,
+    perfil,
     acessoLiberado,
     mesesJanelaKey,
   ]);
@@ -362,9 +420,9 @@ export function PublicTracker() {
     return () => clearInterval(id);
   }, []);
 
-  // Simulador de estados e viagem no tempo (funciona em Modo Demo ou via /?simular=1 com escala real!)
+  // Simulador de estados (Modo Demo ou ?simular=1)
   const { eventosAtivos, agoraSimulado } = useMemo(() => {
-    const simuladorAtivo = !firebaseAtivo || modoSimulador;
+    const simuladorAtivo = modoLocal || modoSimulador;
     if (!simuladorAtivo || cenarioDemo === 'tempo-real') {
       return { eventosAtivos: eventos, agoraSimulado: agora };
     }
@@ -416,12 +474,64 @@ export function PublicTracker() {
       };
     }
 
+    if (cenarioDemo === 'deslocamento') {
+      const minutosJanela = config.tempoDeslocamentoMinutos || 120;
+      const vooBaseSim: EventoEscala = {
+        id: 'sim-primeiro-voo',
+        tipo: 'voo',
+        origem: config.baseIata || 'GRU',
+        destino: 'LIS',
+        inicioUtc: new Date(
+          agora.getTime() + Math.round(minutosJanela * 0.55) * 60_000
+        ).toISOString(),
+        fimUtc: new Date(
+          agora.getTime() + (minutosJanela + 540) * 60_000
+        ).toISOString(),
+        numeroVoo: 'LA8084',
+      };
+      return {
+        eventosAtivos: [vooBaseSim],
+        agoraSimulado: agora,
+      };
+    }
+
+    if (cenarioDemo === 'sobreaviso-hsb' || cenarioDemo === 'sobreaviso-asb') {
+      const codigoAlvo = cenarioDemo === 'sobreaviso-hsb' ? 'HSB' : 'ASB';
+      const eventoRealStandby = eventos.find(
+        (e) =>
+          !e.cancelado &&
+          e.tipo === 'sobreaviso' &&
+          (e.codigoAtividade?.toUpperCase() || 'ASB') === codigoAlvo
+      );
+      if (eventoRealStandby) {
+        const ini = new Date(eventoRealStandby.inicioUtc).getTime();
+        const fim = new Date(eventoRealStandby.fimUtc).getTime();
+        const meio = new Date(ini + Math.round((fim - ini) * 0.45));
+        return { eventosAtivos: eventos, agoraSimulado: meio };
+      }
+
+      const inicioSim = new Date(agora.getTime() - 2 * 3_600_000).toISOString();
+      const fimSim = new Date(agora.getTime() + 3 * 3_600_000).toISOString();
+      const sinteticoStandby: EventoEscala = {
+        id: `sim-sobreaviso-${codigoAlvo.toLowerCase()}`,
+        tipo: 'sobreaviso',
+        codigoAtividade: codigoAlvo,
+        origem: config.baseIata || 'GRU',
+        destino: config.baseIata || 'GRU',
+        inicioUtc: inicioSim,
+        fimUtc: fimSim,
+      };
+      return {
+        eventosAtivos: [sinteticoStandby, ...eventos],
+        agoraSimulado: agora,
+      };
+    }
+
     const tipoAlvo: EventoEscala['tipo'] =
       cenarioDemo === 'voo-estimado' || cenarioDemo === 'ao-vivo-sim'
         ? 'voo'
         : cenarioDemo;
 
-    // 1. Se a escala real já tem um evento desse tipo, pula direto para o meio dele!
     const eventoReal = eventos.find((e) => !e.cancelado && e.tipo === tipoAlvo);
     if (eventoReal) {
       const ini = new Date(eventoReal.inicioUtc).getTime();
@@ -430,7 +540,6 @@ export function PublicTracker() {
       return { eventosAtivos: eventos, agoraSimulado: meio };
     }
 
-    // 2. Se não houver na escala real, cria um evento sintético só para pré-visualizar a pose
     const inicioSim = new Date(agora.getTime() - 2 * 3_600_000).toISOString();
     const fimSim = new Date(agora.getTime() + 3 * 3_600_000).toISOString();
     const sintetico: EventoEscala =
@@ -438,7 +547,7 @@ export function PublicTracker() {
         ? {
             id: 'sim-voo',
             tipo: 'voo',
-            origem: 'GRU',
+            origem: config.baseIata || 'GRU',
             destino: 'BEL',
             inicioUtc: inicioSim,
             fimUtc: fimSim,
@@ -464,11 +573,27 @@ export function PublicTracker() {
             };
 
     return { eventosAtivos: [sintetico, ...eventos], agoraSimulado: agora };
-  }, [firebaseAtivo, modoSimulador, cenarioDemo, dataSimInput, eventos, agora, config.baseIata]);
+  }, [
+    modoLocal,
+    modoSimulador,
+    cenarioDemo,
+    dataSimInput,
+    eventos,
+    agora,
+    config.baseIata,
+    config.tempoDeslocamentoMinutos,
+  ]);
+
+  const configStatus = useMemo(() => {
+    if (cenarioDemo === 'deslocamento' && !(config.tempoDeslocamentoMinutos ?? 0)) {
+      return { ...config, tempoDeslocamentoMinutos: 120 };
+    }
+    return config;
+  }, [config, cenarioDemo]);
 
   const status = useMemo(
-    () => getStatus(eventosAtivos, agoraSimulado, config),
-    [eventosAtivos, agoraSimulado, config]
+    () => getStatus(eventosAtivos, agoraSimulado, configStatus),
+    [eventosAtivos, agoraSimulado, configStatus]
   );
 
   const mesesDisponiveis = useMemo(
@@ -495,17 +620,23 @@ export function PublicTracker() {
       : mesResumoPadrao;
 
   const resumoMes = useMemo(() => {
-    const simuladorAtivo = !firebaseAtivo || modoSimulador;
+    const simuladorAtivo = modoLocal || modoSimulador;
     if (simuladorAtivo && cenarioDemo === 'vazio') {
       return calcularResumoMes([]);
     }
     return calcularResumoMes(eventosPorMes[mesResumoExibido] ?? []);
-  }, [firebaseAtivo, modoSimulador, cenarioDemo, eventosPorMes, mesResumoExibido]);
+  }, [
+    modoLocal,
+    modoSimulador,
+    cenarioDemo,
+    eventosPorMes,
+    mesResumoExibido,
+  ]);
 
-  // Consulta /api/posicao/[id] a cada 60 segundos apenas quando há voo dentro da janela
+  // Consulta /api/posicao/[id] a cada 60 segundos quando há voo dentro da janela
   const consultarPosicaoAoVivo = useCallback(async () => {
     if (
-      (!firebaseAtivo || modoSimulador) &&
+      (modoLocal || modoSimulador) &&
       cenarioDemo === 'ao-vivo-sim' &&
       status.estado === 'voo'
     ) {
@@ -514,8 +645,8 @@ export function PublicTracker() {
         provedor: 'adsb.lol',
         lng: status.coordenada[0],
         lat: status.coordenada[1],
-        altitude: 11277, // FL370 (~37.000 ft)
-        velocidadeMs: 245, // ~882 km/h
+        altitude: 11277,
+        velocidadeMs: 245,
         rumo: status.rumo,
         noSolo: false,
         icao24: 'e48c55',
@@ -541,8 +672,12 @@ export function PublicTracker() {
     try {
       const mesDoEvento =
         mesPorEventoId[ev.id] ?? getMesReferencia(new Date(ev.inicioUtc));
-      const qs = new URLSearchParams({ mes: mesDoEvento });
-      if (!firebaseAtivo) {
+      const qs = new URLSearchParams({
+        mes: mesDoEvento,
+        slug: config.slug,
+      });
+      if (perfil?.uid) qs.set('uid', perfil.uid);
+      if (modoLocal) {
         qs.set('inicioUtc', ev.inicioUtc);
         qs.set('fimUtc', ev.fimUtc);
         if (ev.origem) qs.set('origem', ev.origem);
@@ -562,7 +697,7 @@ export function PublicTracker() {
       setPosicaoAoVivo({ fonte: 'estimada', motivo: 'erro-cliente' });
     }
   }, [
-    firebaseAtivo,
+    modoLocal,
     modoSimulador,
     cenarioDemo,
     status.estado,
@@ -571,6 +706,8 @@ export function PublicTracker() {
     status.rumo,
     agoraSimulado,
     mesPorEventoId,
+    config.slug,
+    perfil?.uid,
   ]);
 
   useEffect(() => {
@@ -579,22 +716,50 @@ export function PublicTracker() {
     return () => clearInterval(timer);
   }, [consultarPosicaoAoVivo]);
 
-  // Aguarda carregar configurações, verificar sessão admin e validar convite antes de mostrar qualquer dado
-  if (!configCarregada || validandoConvite || !authVerificado) {
+  if (!perfilCarregado || validandoConvite || !authVerificado) {
     return (
       <div className="min-h-screen flex items-center justify-center text-sm text-slate-500">
-        Verificando acesso...
+        Carregando radar no BordoLive...
       </div>
     );
   }
 
-  // Portão de convite quando ativado nas configurações (admin logado passa direto)
+  if (naoEncontrado || !perfil) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4 bg-gradient-to-br from-sky-50 via-white to-slate-100 dark:from-slate-950 dark:via-slate-900 dark:to-sky-950">
+        <Card className="w-full max-w-md text-center shadow-lg">
+          <CardHeader className="space-y-2">
+            <div className="w-12 h-12 rounded-2xl bg-sky-600 text-white flex items-center justify-center mx-auto shadow-md">
+              <Plane className="w-6 h-6" />
+            </div>
+            <CardTitle>Radar não encontrado</CardTitle>
+            <CardDescription>
+              Não encontramos nenhum tripulante cadastrado no endereço{' '}
+              <code className="font-mono">/t/{slugLimpo}</code>.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="flex flex-col sm:flex-row gap-2 justify-center">
+            <Button variant="outline" asChild>
+              <Link href="/">
+                <ArrowLeft className="w-4 h-4" /> Voltar ao BordoLive
+              </Link>
+            </Button>
+            <Button asChild>
+              <Link href="/t/demo">Ver radar demo</Link>
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
   if (!acessoLiberado) {
     return (
       <ConviteGate
-        nomePiloto={config.nomePiloto}
+        slug={perfil.slug}
+        nomeExibicao={perfil.nomeExibicao}
         onValidado={(codigo) => {
-          salvarConviteAceito(codigo);
+          salvarConviteAceito(codigo, perfil.slug);
           setConviteAutorizado(true);
         }}
       />
@@ -606,6 +771,10 @@ export function PublicTracker() {
     status.estado === 'folga' &&
     status.aeroportoAtual?.iata === 'CASA';
 
+  const subtituloPerfil = [perfil.cargo, perfil.companhia]
+    .filter(Boolean)
+    .join(' · ');
+
   return (
     <div className="min-h-screen flex flex-col">
       <ConfettiCasa ativo={estaEmCasaDeFolga} />
@@ -614,21 +783,34 @@ export function PublicTracker() {
       <header className="sticky top-0 z-30 border-b border-slate-200/80 dark:border-slate-800 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-sky-600 text-white flex items-center justify-center shadow-sm shrink-0">
+            <Link
+              href="/"
+              title="Início BordoLive"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-sky-600 text-white flex items-center justify-center shadow-sm shrink-0 hover:bg-sky-700 transition-colors"
+            >
               <Plane className="w-4 h-4 sm:w-5 sm:h-5" />
-            </div>
+            </Link>
             <div className="min-w-0">
-              <h1 className="font-bold text-sm sm:text-lg leading-tight truncate">
-                Onde está o {config.nomePiloto}?
-              </h1>
+              <div className="flex items-center gap-1.5">
+                <h1 className="font-bold text-sm sm:text-lg leading-tight truncate">
+                  Onde está {perfil.nomeExibicao}?
+                </h1>
+                <Badge
+                  variant="secondary"
+                  className="hidden md:inline-flex text-[10px] font-semibold"
+                >
+                  BordoLive
+                </Badge>
+              </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 hidden sm:block truncate">
-                Acompanhamento de escala e localização em tempo real
+                {subtituloPerfil ||
+                  'Acompanhamento de escala e localização em tempo real'}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-            {!firebaseAtivo && (
+            {modoLocal && (
               <Badge variant="secondary" className="hidden md:inline-flex">
                 <Sparkles className="w-3 h-3 text-sky-500" />
                 Modo Demo
@@ -659,33 +841,54 @@ export function PublicTracker() {
                 <Moon className="w-4 h-4" />
               )}
             </Button>
-            <Button variant="outline" size="sm" className="h-8 px-2.5 sm:px-3" asChild>
-              <Link href="/admin">
-                <Settings className="w-3.5 h-3.5" />
-                <span className="hidden xs:inline sm:inline">Admin</span>
-              </Link>
-            </Button>
+            {ehDono || usuarioLogadoUid ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 px-2.5 sm:px-3"
+                asChild
+              >
+                <Link href="/painel">
+                  <Settings className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Meu painel</span>
+                </Link>
+              </Button>
+            ) : (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 px-2.5 sm:px-3"
+                asChild
+              >
+                <Link href="/entrar?modo=cadastro">
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Criar meu radar</span>
+                </Link>
+              </Button>
+            )}
           </div>
         </div>
       </header>
 
       {/* Conteúdo principal */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-3.5 sm:py-5 space-y-3.5 sm:space-y-5 pb-8">
-        {/* Barra do Simulador (em Modo Demo ou quando acessado por /?simular=1) */}
-        {(!firebaseAtivo || modoSimulador) && (
+        {/* Barra do Simulador (em Modo Demo ou quando acessado por ?simular=1) */}
+        {(modoLocal || modoSimulador) && (
           <Alert>
             <Sparkles className="w-4 h-4 mt-0.5 shrink-0 text-sky-600" />
             <div className="flex-1 space-y-2.5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
                   <AlertTitle className="text-xs sm:text-sm">
-                    {firebaseAtivo
-                      ? 'Modo Simulador (somente visível com ?simular=1)'
-                      : 'Visualizando em modo demonstração local'}
+                    {isRadarDemo
+                      ? 'Radar de demonstração interativo do BordoLive'
+                      : firebaseAtivo
+                        ? 'Modo Simulador (somente visível com ?simular=1)'
+                        : 'Visualizando em modo demonstração local'}
                   </AlertTitle>
                   <AlertDescription>
-                    Clique em um estado para pré-visualizar a caricatura e o
-                    card ou digite qualquer data/hora (BRT) da escala real.
+                    Clique em um estado para pré-visualizar o avatar e o card ou
+                    digite qualquer data/hora (BRT) da escala real.
                   </AlertDescription>
                 </div>
                 {modoSimulador && (
@@ -696,7 +899,7 @@ export function PublicTracker() {
                     onClick={() => {
                       setModoSimulador(false);
                       setCenarioDemo('tempo-real');
-                      window.history.replaceState({}, '', '/');
+                      window.history.replaceState({}, '', `/t/${perfil.slug}`);
                     }}
                   >
                     Sair do simulador
@@ -709,7 +912,9 @@ export function PublicTracker() {
                   [
                     ['tempo-real', 'Tempo real'],
                     ['folga', 'Em casa (Folga)'],
-                    ['sobreaviso', 'Sobreaviso'],
+                    ['deslocamento', 'Trajeto p/ base'],
+                    ['sobreaviso-hsb', 'HSB (Em casa)'],
+                    ['sobreaviso-asb', 'ASB (Aeroporto)'],
                     ['voo-estimado', 'Voo (Estimado)'],
                     ['ao-vivo-sim', 'Voo (Ao vivo)'],
                     ['em-solo', 'Em solo'],
@@ -745,7 +950,9 @@ export function PublicTracker() {
                   />
                   <Button
                     size="sm"
-                    variant={cenarioDemo === 'data-manual' ? 'default' : 'outline'}
+                    variant={
+                      cenarioDemo === 'data-manual' ? 'default' : 'outline'
+                    }
                     onClick={() => setCenarioDemo('data-manual')}
                     className="h-7 px-2.5 text-xs"
                   >
@@ -768,7 +975,8 @@ export function PublicTracker() {
               <Mapa
                 status={status}
                 posicaoAoVivo={posicaoAoVivo}
-                nomePiloto={config.nomePiloto}
+                nomeExibicao={perfil.nomeExibicao}
+                estiloAvatar={perfil.estiloAvatar}
                 darkMode={darkMode}
               />
 
@@ -787,12 +995,12 @@ export function PublicTracker() {
               <StatusCard
                 status={status}
                 posicaoAoVivo={posicaoAoVivo}
-                config={config}
+                config={configStatus}
               />
               <ProximosDias
                 eventos={eventosAtivos}
                 agora={agoraSimulado}
-                baseIata={config.baseIata}
+                baseIata={perfil.baseIata}
               />
               <div className="lg:hidden">
                 <ResumoMesCard

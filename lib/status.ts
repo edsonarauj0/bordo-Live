@@ -7,9 +7,10 @@ import { formatInTimeZone } from 'date-fns-tz';
 import { ptBR } from 'date-fns/locale';
 import {
   AEROPORTO_PADRAO,
-  CASA_FELIPE,
+  criarLocalCasa,
   formatarCidadeEstado,
   getAeroporto,
+  getAeroportosDaBase,
 } from './airports';
 import type {
   Aeroporto,
@@ -19,8 +20,50 @@ import type {
   ModoPublicacao,
   ResumoMes,
   RotaGeoJSON,
-  StatusFelipe,
+  StatusTripulante,
 } from './types';
+
+const SLUGS_RESERVADOS = new Set([
+  'admin',
+  'painel',
+  'entrar',
+  'login',
+  'cadastro',
+  'registrar',
+  'conta',
+  'demo',
+  'api',
+  't',
+  'u',
+  'app',
+  'sobre',
+  'ajuda',
+  'suporte',
+  'privacidade',
+  'termos',
+  'manifest',
+  'robots',
+  'sitemap',
+]);
+
+/**
+ * Normaliza qualquer nome ou texto para um slug limpo de URL (ex.: "Marina Costa" -> "marina-costa").
+ */
+export function normalizarSlug(valor: string): string {
+  return valor
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
+}
+
+export function isSlugValido(slug: string): boolean {
+  const limpo = slug.trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/.test(limpo)) return false;
+  return !SLUGS_RESERVADOS.has(limpo);
+}
 
 export const FUSO_REFERENCIA_PADRAO = 'America/Sao_Paulo';
 
@@ -236,11 +279,20 @@ export function selecionarMesResumo(
 }
 
 export const CONFIG_PADRAO: ConfiguracoesApp = {
-  nomePiloto: 'Felipe',
+  slug: 'demo',
+  nomeExibicao: 'Tripulante',
+  cargo: 'Comissário(a) de Bordo',
+  companhia: '',
   baseIata: 'GRU',
+  cidadeCasa: '',
+  estadoCasa: '',
+  latCasa: null,
+  lngCasa: null,
+  estiloAvatar: 'comissario',
   mesAtivo: getMesReferencia(),
   modoPrivacidade: true,
   atrasoPrivacidadeMinutos: 0,
+  tempoDeslocamentoMinutos: 0,
   exigirConvite: false,
 };
 
@@ -426,25 +478,28 @@ function inferirUltimoVooConcluido(
 function isAeroportoDaBase(iata: string | undefined, baseIata: string): boolean {
   if (!iata) return true;
   const upper = iata.toUpperCase();
-  const baseUpper = baseIata.toUpperCase();
-  if (upper === baseUpper) return true;
-  // Base São Paulo inclui Guarulhos, Congonhas e Viracopos
-  if (['GRU', 'CGH', 'VCP'].includes(baseUpper)) {
-    return ['GRU', 'CGH', 'VCP'].includes(upper);
-  }
-  return false;
+  return getAeroportosDaBase(baseIata).includes(upper);
 }
 
 /**
- * Função principal: determina onde o Felipe está em um dado instante `agora`.
+ * Define se um evento de sobreaviso é em casa (HSB) ou no aeroporto (ASB / demais).
+ */
+export function isSobreavisoEmCasa(evento?: EventoEscala | null): boolean {
+  if (!evento || evento.tipo !== 'sobreaviso') return false;
+  return evento.codigoAtividade?.trim().toUpperCase() === 'HSB';
+}
+
+/**
+ * Função principal: determina onde o tripulante está em um dado instante `agora`.
  */
 export function getStatus(
   eventos: EventoEscala[],
   agora: Date = new Date(),
   config: Partial<ConfiguracoesApp> = {}
-): StatusFelipe {
+): StatusTripulante {
   const cfg: ConfiguracoesApp = { ...CONFIG_PADRAO, ...config };
   const base = getAeroporto(cfg.baseIata) ?? AEROPORTO_PADRAO;
+  const localCasa = criarLocalCasa(cfg, base);
 
   const atrasoPrivMs =
     cfg.atrasoPrivacidadeMinutos > 0
@@ -499,8 +554,62 @@ export function getStatus(
 
   const proximoEvento = proximosEventos[0] ?? null;
 
+  const tempoDeslocMs =
+    (cfg.tempoDeslocamentoMinutos ?? 0) > 0
+      ? (cfg.tempoDeslocamentoMinutos ?? 0) * 60_000
+      : 0;
+
+  const tentarDeslocamentoParaPrimeiroVoo = (
+    proximoVoo: EventoEscala | null
+  ): StatusTripulante | null => {
+    if (tempoDeslocMs <= 0 || !proximoVoo) return null;
+    if (!isAeroportoDaBase(proximoVoo.origem, base.iata)) return null;
+
+    const { inicio: inicioVoo } = getIntervaloEfetivo(proximoVoo);
+    const inicioVooMs = inicioVoo.getTime();
+    const inicioTrajetoMs = inicioVooMs - tempoDeslocMs;
+    if (agoraMs < inicioTrajetoMs || agoraMs >= inicioVooMs) return null;
+
+    const aeroportoPartida = getAeroporto(proximoVoo.origem) ?? base;
+    const duracaoTrajetoMs = Math.max(1, inicioVooMs - inicioTrajetoMs);
+    const decorridoTrajetoMs = Math.max(
+      0,
+      Math.min(duracaoTrajetoMs, agoraMs - inicioTrajetoMs)
+    );
+    const progresso01 = decorridoTrajetoMs / duracaoTrajetoMs;
+    const progressoTrajeto = Math.round(progresso01 * 100);
+
+    const arcoTrajeto = calcularPosicaoNoArco(
+      localCasa,
+      aeroportoPartida,
+      progresso01
+    );
+    const temRotaDistinta = arcoTrajeto.rota.distanciaTotalKm > 0.2;
+
+    return {
+      estado: 'deslocamento',
+      eventoAtual: null,
+      proximoEvento: proximoVoo,
+      proximosEventos: proximosEventos.slice(0, 12),
+      progresso: progressoTrajeto,
+      coordenada: temRotaDistinta
+        ? arcoTrajeto.coordenada
+        : [aeroportoPartida.lng, aeroportoPartida.lat],
+      rumo: temRotaDistinta ? arcoTrajeto.rumo : 0,
+      rota: temRotaDistinta ? arcoTrajeto.rota : null,
+      origemAeroporto: localCasa,
+      destinoAeroporto: aeroportoPartida,
+      aeroportoAtual: aeroportoPartida,
+      inicioEfetivoUtc: new Date(inicioTrajetoMs).toISOString(),
+      fimEfetivoUtc: inicioVoo.toISOString(),
+      tempoRestanteMs: Math.max(0, inicioVooMs - agoraMs),
+      referenciaAgoraUtc: agoraEfetivo.toISOString(),
+      privacidadeAplicada: atrasoPrivMs > 0,
+    };
+  };
+
   if (!eventoAtual) {
-    // Entre eventos: só é pernoite fora da base quando Felipe realmente vai dormir naquele destino hoje
+    // Entre eventos: só é pernoite fora da base quando o tripulante realmente vai dormir naquele destino hoje
     // (sem outro voo saindo no mesmo dia local e com intervalo compatível com pernoite).
     // Entre voos no mesmo dia (conexão/escala), fica em solo aguardando o próximo voo.
     const ultimoAeroporto = inferirAeroportoAtual(eventosValidos, agoraMs, base);
@@ -547,8 +656,13 @@ export function getStatus(
         gapEntreVoosHoras !== null &&
         gapEntreVoosHoras < 6;
 
+      if (!emConexaoNaBase) {
+        const deslocamento = tentarDeslocamentoParaPrimeiroVoo(proximoVoo);
+        if (deslocamento) return deslocamento;
+      }
+
       estadoImplicito = emConexaoNaBase ? 'em-solo' : 'folga';
-      localAtual = emConexaoNaBase ? ultimoAeroporto : CASA_FELIPE;
+      localAtual = emConexaoNaBase ? ultimoAeroporto : localCasa;
     } else {
       const vaiDormirNoDestino =
         !proximoVoo ||
@@ -622,14 +736,20 @@ export function getStatus(
     getAeroporto(eventoAtual.destino ?? eventoAtual.origem) ??
     inferirAeroportoAtual(eventosValidos, agoraMs, base);
 
-  // Folga na base (DO/DR/OFF) ou Sobreaviso em casa (HSB) -> posiciona em casa (São Vicente, SP)
+  // Folga na base (DO/DR/OFF) ou Sobreaviso em casa (HSB) -> posiciona em casa
+  // ASB (Airport Standby) sempre posiciona no aeroporto informado
   const emCasa =
     (eventoAtual.tipo === 'folga' &&
       isAeroportoDaBase(aeroportoEvento.iata, base.iata)) ||
-    (eventoAtual.tipo === 'sobreaviso' &&
-      eventoAtual.codigoAtividade?.toUpperCase() === 'HSB');
+    isSobreavisoEmCasa(eventoAtual);
 
-  const aeroportoAtual = emCasa ? CASA_FELIPE : aeroportoEvento;
+  if (eventoAtual.tipo === 'folga' && emCasa) {
+    const proximoVoo = proximosEventos.find((ev) => ev.tipo === 'voo') ?? null;
+    const deslocamento = tentarDeslocamentoParaPrimeiroVoo(proximoVoo);
+    if (deslocamento) return deslocamento;
+  }
+
+  const aeroportoAtual = emCasa ? localCasa : aeroportoEvento;
 
   return {
     estado: eventoAtual.tipo,

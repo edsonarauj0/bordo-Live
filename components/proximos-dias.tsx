@@ -20,6 +20,7 @@ import {
   formatarHoraLocal,
   getIntervaloEfetivo,
   isPernoiteValido,
+  isSobreavisoEmCasa,
 } from '@/lib/status';
 import type { EventoEscala } from '@/lib/types';
 
@@ -137,10 +138,23 @@ export function ProximosDias({
                 const { inicio, fim } = getIntervaloEfetivo(ev);
                 const emAndamento =
                   agoraMs >= inicio.getTime() && agoraMs <= fim.getTime();
+                const standbyEmCasa = isSobreavisoEmCasa(ev);
+                const apStandby = destino ?? origem;
+                const codigoStandby =
+                  ev.codigoAtividade?.toUpperCase() ||
+                  (standbyEmCasa ? 'HSB' : 'ASB');
+                const subtituloStandby =
+                  ev.tipo === 'sobreaviso'
+                    ? standbyEmCasa
+                      ? 'Standby em casa (HSB)'
+                      : apStandby
+                        ? `Aeroporto ${apStandby.iata} · ${apStandby.nome}`
+                        : 'Standby no aeroporto (ASB)'
+                    : null;
                 const rotaCidades =
                   ev.tipo === 'voo' && (origem || destino)
                     ? `${origem ? formatarCidadeEstado(origem) : ev.origem ?? '---'} → ${destino ? formatarCidadeEstado(destino) : ev.destino ?? '---'}`
-                    : null;
+                    : subtituloStandby;
                 const resumoHorario = `${formatarDataLocal(inicio.toISOString(), tzInicio)} · ${formatarHoraLocal(inicio.toISOString(), tzInicio)} – ${formatarHoraLocal(fim.toISOString(), tzFim)}${
                   ev.tipo === 'voo' && destino
                     ? ` (${destino.iata} · ${formatarCidadeEstado(destino)})`
@@ -165,15 +179,19 @@ export function ProximosDias({
                           <span className="font-semibold text-sm">
                             {ev.tipo === 'voo'
                               ? `${ev.origem ?? '---'} → ${ev.destino ?? '---'}`
-                              : `${TIPO_LABEL[ev.tipo]}${
-                                  ev.codigoAtividade
-                                    ? ` (${ev.codigoAtividade})`
-                                    : ''
-                                }${
-                                  destino || origem
-                                    ? ` · ${formatarCidadeEstado(destino ?? origem)}`
-                                    : ''
-                                }`}
+                              : ev.tipo === 'sobreaviso'
+                                ? standbyEmCasa
+                                  ? 'Sobreaviso em casa (HSB)'
+                                  : `Sobreaviso no aeroporto ${apStandby?.iata ?? baseIata} (${codigoStandby})`
+                                : `${TIPO_LABEL[ev.tipo]}${
+                                    ev.codigoAtividade
+                                      ? ` (${ev.codigoAtividade})`
+                                      : ''
+                                  }${
+                                    destino || origem
+                                      ? ` · ${formatarCidadeEstado(destino ?? origem)}`
+                                      : ''
+                                  }`}
                           </span>
                           {ev.numeroVoo && (
                             <Badge

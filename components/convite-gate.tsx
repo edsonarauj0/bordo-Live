@@ -3,17 +3,30 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { KeyRound, Plane, Settings, ShieldCheck } from 'lucide-react';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { toast } from 'sonner';
+import { isFirebaseClientConfigured } from '@/lib/firebase';
+import { lerConvitesDemo, obterContaDemoPorSlug } from '@/lib/local-store';
 
 interface ConviteGateProps {
-  nomePiloto: string;
+  slug: string;
+  nomeExibicao: string;
   onValidado: (codigo: string) => void;
 }
 
-export function ConviteGate({ nomePiloto, onValidado }: ConviteGateProps) {
+export function ConviteGate({
+  slug,
+  nomeExibicao,
+  onValidado,
+}: ConviteGateProps) {
   const [codigo, setCodigo] = useState('');
   const [validando, setValidando] = useState(false);
 
@@ -24,7 +37,26 @@ export function ConviteGate({ nomePiloto, onValidado }: ConviteGateProps) {
 
     setValidando(true);
     try {
-      const res = await fetch(`/api/convites?code=${encodeURIComponent(clean)}`);
+      if (!isFirebaseClientConfigured()) {
+        const conta = obterContaDemoPorSlug(slug);
+        const lista = conta ? lerConvitesDemo(conta.uid) : [];
+        const encontrado = lista.find(
+          (c) => c.codigo.toUpperCase() === clean && c.ativo
+        );
+        if (encontrado) {
+          toast.success(
+            `Bem-vindo(a)! Convite "${encontrado.rotulo || clean}" validado.`
+          );
+          onValidado(clean);
+        } else {
+          toast.error('Código de convite inválido ou desativado.');
+        }
+        return;
+      }
+
+      const res = await fetch(
+        `/api/convites?slug=${encodeURIComponent(slug)}&code=${encodeURIComponent(clean)}`
+      );
       const data = (await res.json()) as {
         valido?: boolean;
         rotulo?: string;
@@ -32,7 +64,9 @@ export function ConviteGate({ nomePiloto, onValidado }: ConviteGateProps) {
       };
 
       if (data.valido) {
-        toast.success(`Bem-vindo(a)! Convite "${data.rotulo || clean}" validado.`);
+        toast.success(
+          `Bem-vindo(a)! Convite "${data.rotulo || clean}" validado.`
+        );
         onValidado(clean);
       } else {
         toast.error(
@@ -55,10 +89,13 @@ export function ConviteGate({ nomePiloto, onValidado }: ConviteGateProps) {
           <div className="w-12 h-12 rounded-2xl bg-sky-600 text-white flex items-center justify-center mx-auto shadow-md">
             <Plane className="w-6 h-6" />
           </div>
-          <CardTitle className="text-xl">Onde está o {nomePiloto}?</CardTitle>
+          <div className="text-[11px] font-semibold uppercase tracking-widest text-sky-600 dark:text-sky-400">
+            BordoLive
+          </div>
+          <CardTitle className="text-xl">Onde está {nomeExibicao}?</CardTitle>
           <CardDescription>
-            Este painel é privado para família e amigos. Digite o código do
-            convite ou abra o link enviado pelo {nomePiloto}.
+            Este radar é privado para família e amigos. Digite o código do
+            convite ou abra o link enviado por {nomeExibicao}.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -75,13 +112,16 @@ export function ConviteGate({ nomePiloto, onValidado }: ConviteGateProps) {
             </div>
             <Button type="submit" className="w-full" disabled={validando}>
               <ShieldCheck className="w-4 h-4" />
-              {validando ? 'Validando convite...' : 'Entrar'}
+              {validando ? 'Validando convite...' : 'Entrar no radar'}
             </Button>
           </form>
-          <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 text-center">
+          <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">
             <Button variant="ghost" size="sm" asChild className="text-xs text-slate-500">
-              <Link href="/admin">
-                <Settings className="w-3.5 h-3.5" /> Sou o administrador
+              <Link href="/">Início BordoLive</Link>
+            </Button>
+            <Button variant="ghost" size="sm" asChild className="text-xs text-slate-500">
+              <Link href="/painel">
+                <Settings className="w-3.5 h-3.5" /> Sou o tripulante
               </Link>
             </Button>
           </div>

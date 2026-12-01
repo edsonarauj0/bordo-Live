@@ -1,12 +1,14 @@
-import type { ConfiguracoesApp, Convite, EventoEscala } from './types';
+import type { ContaDemo, Convite, EventoEscala, PerfilTripulante } from './types';
 
 function addHours(base: Date, hours: number): string {
   return new Date(base.getTime() + hours * 3_600_000).toISOString();
 }
 
+export const DEMO_UID_PADRAO = 'demo-marina';
+
 /**
  * Gera uma escala de demonstração ancorada no momento atual para que
- * o app funcione perfeitamente mesmo antes de configurar o Firebase.
+ * o BordoLive funcione perfeitamente mesmo antes de configurar o Firebase.
  */
 export function gerarEscalaDemo(agora: Date = new Date()): EventoEscala[] {
   return [
@@ -92,27 +94,57 @@ export function gerarEscalaDemo(agora: Date = new Date()): EventoEscala[] {
       destino: 'GRU',
       inicioUtc: addHours(agora, 144),
       fimUtc: addHours(agora, 152),
-      observacao: 'Simulador B787',
+      observacao: 'Treinamento recorrente de cabine',
     },
     {
-      id: 'demo-sobreaviso',
+      id: 'demo-sobreaviso-hsb',
       tipo: 'sobreaviso',
+      codigoAtividade: 'HSB',
       origem: 'GRU',
       destino: 'GRU',
       inicioUtc: addHours(agora, 168),
-      fimUtc: addHours(agora, 180),
+      fimUtc: addHours(agora, 174),
+    },
+    {
+      id: 'demo-sobreaviso-asb',
+      tipo: 'sobreaviso',
+      codigoAtividade: 'ASB',
+      origem: 'CGH',
+      destino: 'CGH',
+      inicioUtc: addHours(agora, 176),
+      fimUtc: addHours(agora, 182),
     },
   ];
 }
 
-export const CONFIG_DEMO: ConfiguracoesApp = {
-  nomePiloto: 'Felipe',
+export const PERFIL_DEMO_PADRAO: PerfilTripulante = {
+  uid: DEMO_UID_PADRAO,
+  slug: 'demo',
+  nomeExibicao: 'Marina Costa',
+  cargo: 'Comissária de Bordo',
+  companhia: 'LATAM',
   baseIata: 'GRU',
+  cidadeCasa: 'São Paulo',
+  estadoCasa: 'SP',
+  latCasa: -23.5505,
+  lngCasa: -46.6333,
+  estiloAvatar: 'comissaria',
   mesAtivo: new Date().toISOString().slice(0, 7),
   modoPrivacidade: true,
   atrasoPrivacidadeMinutos: 0,
+  tempoDeslocamentoMinutos: 120,
   exigirConvite: false,
+  criadoEm: new Date().toISOString(),
   atualizadoEm: new Date().toISOString(),
+};
+
+export const CONFIG_DEMO = PERFIL_DEMO_PADRAO;
+
+export const CONTA_DEMO_PADRAO: ContaDemo = {
+  uid: DEMO_UID_PADRAO,
+  email: 'demo@bordolive.app',
+  senha: 'demo123',
+  perfil: PERFIL_DEMO_PADRAO,
 };
 
 export const CONVITES_DEMO: Convite[] = [
@@ -135,7 +167,7 @@ export const CONVITES_DEMO: Convite[] = [
 ];
 
 export const TEXTO_ESCALA_EXEMPLO = `Crewtopia
-Tripulante: FELIPE COSTA
+Tripulante: MARINA COSTA
 Sat 31 Oct
 ASB GRU 23:55 GRU 03:00 (1/11)
 Sun 01 Nov

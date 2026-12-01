@@ -3,7 +3,7 @@ import {
   getAdminDb,
   isFirebaseAdminConfigured,
   isFirestoreNotFoundError,
-  verifyAdminRequest,
+  verifyUserRequest,
 } from '@/lib/firebase-admin';
 import type { ImportacaoHistorico } from '@/lib/types';
 
@@ -11,7 +11,7 @@ export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
-  const auth = await verifyAdminRequest(request);
+  const auth = await verifyUserRequest(request);
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
@@ -26,7 +26,7 @@ export async function GET(request: Request) {
   const db = getAdminDb()!;
   try {
     const snap = await db
-      .collection('importacoes')
+      .collection(`tripulantes/${auth.uid}/importacoes`)
       .orderBy('criadoEm', 'desc')
       .limit(30)
       .get();

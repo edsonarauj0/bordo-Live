@@ -31,7 +31,7 @@ const CORES = [
 
 /**
  * Chuva de confetes em canvas leve (sem dependências extras)
- * disparada quando o Felipe está de folga em casa!
+ * disparada quando o tripulante está de folga em casa!
  */
 export function ConfettiCasa({ ativo }: ConfettiCasaProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);

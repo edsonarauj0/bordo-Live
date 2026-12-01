@@ -2,36 +2,43 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isAdmin() {
-      return request.auth != null && request.auth.token.admin == true;
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid;
     }
 
-    // Escalas publicadas: leitura para o app (ou troque para request.auth != null se usar login de convidados)
-    // Escrita estritamente restrita ao administrador com claim admin: true
-    match /escalas/{mes} {
+    // Índice público de links personalizados (/t/{slug} -> uid).
+    // Escrita exclusiva pelo servidor (Admin SDK) para garantir unicidade atômica.
+    match /slugs/{slug} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if false;
+    }
 
-      match /eventos/{eventoId} {
+    // Perfil público e dados privados de cada tripulante no BordoLive
+    match /tripulantes/{uid} {
+      // Perfil público (nomeExibicao, slug, base, privacidade — sem e-mail)
+      allow read: if true;
+      allow write: if isOwner(uid);
+
+      // Escalas mensais publicadas pelo tripulante
+      match /escalas/{mes} {
         allow read: if true;
-        allow write: if isAdmin();
+        allow write: if isOwner(uid);
+
+        match /eventos/{eventoId} {
+          allow read: if true;
+          allow write: if isOwner(uid);
+        }
       }
-    }
 
-    // Configurações públicas do app (privacidade, mês ativo, base)
-    match /configuracoes/app {
-      allow read: if true;
-      allow write: if isAdmin();
-    }
+      // Convites: nunca listáveis por visitantes; validação ocorre via /api/convites?slug=...&code=...
+      match /convites/{conviteId} {
+        allow read, write: if isOwner(uid);
+      }
 
-    // Convites: nunca listáveis diretamente no cliente; validação ocorre via API /api/convites?code=...
-    match /convites/{conviteId} {
-      allow read, write: if isAdmin();
-    }
-
-    // Histórico de importações de escala: somente admin
-    match /importacoes/{importacaoId} {
-      allow read, write: if isAdmin();
+      // Histórico de importações de escala: somente o próprio tripulante
+      match /importacoes/{importacaoId} {
+        allow read, write: if isOwner(uid);
+      }
     }
   }
 }

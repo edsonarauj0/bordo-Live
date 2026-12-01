@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import {
   publicarEscalaNoFirestore,
-  verifyAdminRequest,
+  verifyUserRequest,
 } from '@/lib/firebase-admin';
 import { EventoEscalaSchema } from '@/lib/parse-roster';
 
@@ -21,7 +21,7 @@ const PublicarSchema = z.object({
 });
 
 export async function POST(request: Request) {
-  const auth = await verifyAdminRequest(request);
+  const auth = await verifyUserRequest(request);
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
@@ -42,6 +42,7 @@ export async function POST(request: Request) {
     const { mes, modo, ativarMes, eventos, tripulante, formato, nomeArquivo } =
       parsed.data;
     const result = await publicarEscalaNoFirestore({
+      uid: auth.uid,
       mes,
       modo,
       ativarMes,

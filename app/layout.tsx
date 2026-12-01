@@ -3,13 +3,13 @@ import { Toaster } from '@/components/ui/sonner';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'Onde está o Felipe? — Radar da Escala',
+  title: 'BordoLive — Radar da Escala para Tripulantes',
   description:
-    'Acompanhe em tempo real onde o Felipe está voando, pernoitando ou de folga, com rastreamento ao vivo via OpenSky Network.',
+    'Plataforma para comissários de bordo e tripulantes compartilharem sua escala mensal e localização de voo ao vivo com família e amigos.',
   appleWebApp: {
     capable: true,
     statusBarStyle: 'default',
-    title: 'Onde está o Felipe?',
+    title: 'BordoLive',
   },
 };
 

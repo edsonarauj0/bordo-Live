@@ -1,29 +1,27 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useFieldArray, useForm } from 'react-hook-form';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
-  onAuthStateChanged,
-  signInWithEmailAndPassword,
-  signInWithPopup,
-  signOut,
-  type User,
-} from 'firebase/auth';
-import {
-  ArrowLeft,
   CheckCircle2,
   Copy,
+  ExternalLink,
   FileText,
   History,
   KeyRound,
   LogOut,
+  MessageCircle,
+  Plane,
   Plus,
   Send,
+  Share2,
   Shield,
   Sparkles,
   Trash2,
   Upload,
+  UserCog,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -36,6 +34,13 @@ import {
 } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
@@ -55,19 +60,19 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import {
-  getFirebaseAuth,
-  googleProvider,
-  isFirebaseClientConfigured,
-} from '@/lib/firebase';
+import { AeroportoCombobox } from '@/components/aeroporto-combobox';
+import { AuthCard } from '@/components/auth-card';
+import { Caricatura } from '@/components/mapa/Caricatura';
+import { getFirebaseAuth, isFirebaseClientConfigured } from '@/lib/firebase';
 import { TEXTO_ESCALA_EXEMPLO } from '@/lib/demo-data';
 import {
-  lerConfigDemo,
+  atualizarPerfilDemo,
+  definirSessaoDemo,
   lerConvitesDemo,
   lerEventosDemo,
   lerEventosMesDemo,
   lerImportacoesDemo,
-  salvarConfigDemo,
+  obterSessaoDemo,
   salvarConvitesDemo,
   salvarEventosMesDemo,
   salvarImportacaoDemo,
@@ -80,13 +85,16 @@ import {
   formatarHoraLocal,
   formatarMesAno,
   getMesReferencia,
+  normalizarSlug,
 } from '@/lib/status';
 import type {
-  ConfiguracoesApp,
+  ContaDemo,
   Convite,
+  EstiloAvatar,
   EventoEscala,
   ImportacaoHistorico,
   ModoPublicacao,
+  PerfilTripulante,
   TipoEvento,
 } from '@/lib/types';
 
@@ -111,9 +119,13 @@ const TIPOS_EVENTO: TipoEvento[] = [
   'treinamento',
 ];
 
-/**
- * Aplica máscara "dd/mm/aaaa HH:mm" enquanto o usuário digita.
- */
+const AVATARES: Array<{ id: EstiloAvatar; label: string }> = [
+  { id: 'comissaria', label: 'Comissária' },
+  { id: 'comissario', label: 'Comissário' },
+  { id: 'barba', label: 'Com barba' },
+  { id: 'aviao', label: 'Iniciais' },
+];
+
 function mascararDataHoraBr(valor: string): string {
   const digitos = valor.replace(/\D/g, '').slice(0, 12);
   let out = '';
@@ -125,9 +137,6 @@ function mascararDataHoraBr(valor: string): string {
   return out;
 }
 
-/**
- * Converte "dd/mm/aaaa HH:mm" (UTC) para ISO 8601 UTC. Retorna null se inválido.
- */
 function dataHoraBrParaIsoUtc(val: string): string | null {
   const m = val
     .trim()
@@ -152,21 +161,21 @@ function dataHoraBrParaIsoUtc(val: string): string | null {
   return dt.toISOString();
 }
 
-export function AdminDashboard() {
+export function PainelTripulante() {
   const firebaseAtivo = isFirebaseClientConfigured();
 
-  // Estado de autenticação
+  // Estado de autenticação (Firebase ou Sessão Demo)
   const [user, setUser] = useState<User | null>(null);
-  const [isAdmin, setIsAdmin] = useState(!firebaseAtivo);
-  const [authLoading, setAuthLoading] = useState(firebaseAtivo);
-  const [email, setEmail] = useState('');
-  const [senha, setSenha] = useState('');
+  const [contaDemo, setContaDemo] = useState<ContaDemo | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [originUrl, setOriginUrl] = useState('');
 
   // Abas e estados de trabalho
   const [abaAtiva, setAbaAtiva] = useState('upload');
   const [textoManual, setTextoManual] = useState('');
   const [parseando, setParseando] = useState(false);
   const [publicando, setPublicando] = useState(false);
+  const [salvandoPerfil, setSalvandoPerfil] = useState(false);
   const [avisosParser, setAvisosParser] = useState<string[]>([]);
   const [fusoPdf, setFusoPdf] = useState<'America/Sao_Paulo' | 'UTC'>(
     'America/Sao_Paulo'
@@ -193,20 +202,21 @@ export function AdminDashboard() {
   const [editInicioBr, setEditInicioBr] = useState('');
   const [editFimBr, setEditFimBr] = useState('');
 
-  // Convites, histórico de importações e configurações
+  // Perfil, convites e histórico
   const [convites, setConvites] = useState<Convite[]>([]);
   const [importacoes, setImportacoes] = useState<ImportacaoHistorico[]>([]);
   const [arquivoOrigem, setArquivoOrigem] = useState<string>('Escala manual');
   const [novoRotulo, setNovoRotulo] = useState('');
   const [novoCodigo, setNovoCodigo] = useState('');
-  const [config, setConfig] = useState<ConfiguracoesApp>(CONFIG_PADRAO);
+  const [perfil, setPerfil] = useState<PerfilTripulante>({
+    ...CONFIG_PADRAO,
+    uid: 'temp',
+  });
   const [statusServicos, setStatusServicos] = useState({
     firebaseConfigurado: false,
-    openskyConfigurado: false,
     claudeConfigurado: false,
   });
 
-  // React Hook Form para a tela de revisão da escala
   const form = useForm<RevisaoFormValues>({
     defaultValues: {
       mes: getMesReferencia(),
@@ -221,15 +231,27 @@ export function AdminDashboard() {
     name: 'eventos',
   });
 
-  // Monitora Firebase Auth + Custom Claim `admin: true`
+  useEffect(() => {
+    setOriginUrl(window.location.origin);
+  }, []);
+
+  const sincronizarDemo = useCallback(() => {
+    const sessao = obterSessaoDemo();
+    setContaDemo(sessao);
+    if (sessao) {
+      setPerfil(sessao.perfil);
+      replace(lerEventosDemo(sessao.uid));
+      setConvites(lerConvitesDemo(sessao.uid));
+      setImportacoes(lerImportacoesDemo(sessao.uid));
+      form.setValue('mes', sessao.perfil.mesAtivo || getMesReferencia());
+    }
+    setAuthLoading(false);
+  }, [form, replace]);
+
+  // Monitora Firebase Auth ou Sessão Local Demo
   useEffect(() => {
     if (!firebaseAtivo) {
-      setIsAdmin(true);
-      setAuthLoading(false);
-      replace(lerEventosDemo());
-      setConfig(lerConfigDemo());
-      setConvites(lerConvitesDemo());
-      setImportacoes(lerImportacoesDemo());
+      sincronizarDemo();
       return;
     }
 
@@ -239,105 +261,113 @@ export function AdminDashboard() {
       return;
     }
 
-    const unsub = onAuthStateChanged(auth, async (u) => {
+    const unsub = onAuthStateChanged(auth, (u) => {
       setUser(u);
-      if (u) {
-        const tokenResult = await u.getIdTokenResult(true);
-        setIsAdmin(tokenResult.claims.admin === true);
-      } else {
-        setIsAdmin(false);
-      }
       setAuthLoading(false);
     });
 
     return () => unsub();
-  }, [firebaseAtivo, replace]);
+  }, [firebaseAtivo, sincronizarDemo]);
 
-  const getAuthHeaders = async (): Promise<Record<string, string>> => {
-    if (!firebaseAtivo || !user) return {};
+  const autenticado = firebaseAtivo ? Boolean(user) : Boolean(contaDemo);
+  const activeUid = firebaseAtivo ? user?.uid : contaDemo?.uid;
+
+  const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
+    if (!firebaseAtivo) {
+      return contaDemo ? { 'x-demo-uid': contaDemo.uid } : {};
+    }
+    if (!user) return {};
     const token = await user.getIdToken();
     return { Authorization: `Bearer ${token}` };
-  };
+  }, [firebaseAtivo, user, contaDemo]);
 
-  // Carrega status das integrações, configurações, convites e histórico de importações
+  // Carrega perfil, convites e histórico do tripulante autenticado (modo Firebase)
   useEffect(() => {
-    if (!isAdmin) return;
+    if (!autenticado || !firebaseAtivo) return;
+    let cancelado = false;
+
     const carregar = async () => {
       try {
-        const resCfg = await fetch('/api/configuracoes', { cache: 'no-store' });
-        if (resCfg.ok) {
-          const data = (await resCfg.json()) as {
-            config: ConfiguracoesApp;
+        const headers = await getAuthHeaders();
+        const [resConta, resConv, resImp] = await Promise.all([
+          fetch('/api/conta', { headers, cache: 'no-store' }),
+          fetch('/api/convites', { headers, cache: 'no-store' }),
+          fetch('/api/importacoes', { headers, cache: 'no-store' }),
+        ]);
+        if (cancelado) return;
+
+        if (resConta.ok) {
+          const data = (await resConta.json()) as {
+            perfil: PerfilTripulante;
             firebaseConfigurado: boolean;
-            openskyConfigurado: boolean;
             claudeConfigurado: boolean;
           };
+          setPerfil(data.perfil);
           setStatusServicos({
             firebaseConfigurado: data.firebaseConfigurado,
-            openskyConfigurado: data.openskyConfigurado,
             claudeConfigurado: data.claudeConfigurado,
           });
-          if (firebaseAtivo) {
-            setConfig(data.config);
-            form.setValue('mes', data.config.mesAtivo);
-          }
+          form.setValue('mes', data.perfil.mesAtivo || getMesReferencia());
         }
 
-        if (firebaseAtivo) {
-          const headers = await getAuthHeaders();
-          const [resConv, resImp] = await Promise.all([
-            fetch('/api/convites', { headers, cache: 'no-store' }),
-            fetch('/api/importacoes', { headers, cache: 'no-store' }),
-          ]);
-          if (resConv.ok) {
-            const dataConv = (await resConv.json()) as { convites: Convite[] };
-            setConvites(dataConv.convites);
-          }
-          if (resImp.ok) {
-            const dataImp = (await resImp.json()) as {
-              importacoes: ImportacaoHistorico[];
-            };
-            setImportacoes(dataImp.importacoes ?? []);
-          }
+        if (resConv.ok) {
+          const dataConv = (await resConv.json()) as { convites: Convite[] };
+          setConvites(dataConv.convites ?? []);
+        }
+
+        if (resImp.ok) {
+          const dataImp = (await resImp.json()) as {
+            importacoes: ImportacaoHistorico[];
+          };
+          setImportacoes(dataImp.importacoes ?? []);
         }
       } catch {
-        // Ignora erro inicial
+        // Ignora erro transitório inicial
       }
     };
+
     carregar();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdmin, firebaseAtivo]);
-
-  // Handlers de Login
-  const handleLoginGoogle = async () => {
-    const auth = getFirebaseAuth();
-    if (!auth) return;
-    try {
-      await signInWithPopup(auth, googleProvider);
-      toast.success('Login efetuado! Verificando permissão admin...');
-    } catch {
-      toast.error('Não foi possível entrar com o Google.');
-    }
-  };
-
-  const handleLoginEmail = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const auth = getFirebaseAuth();
-    if (!auth) return;
-    try {
-      await signInWithEmailAndPassword(auth, email, senha);
-      toast.success('Login efetuado!');
-    } catch {
-      toast.error('E-mail ou senha inválidos.');
-    }
-  };
+    return () => {
+      cancelado = true;
+    };
+  }, [autenticado, firebaseAtivo, getAuthHeaders, form]);
 
   const handleLogout = async () => {
+    if (!firebaseAtivo) {
+      definirSessaoDemo(null);
+      setContaDemo(null);
+      toast.success('Sessão encerrada.');
+      return;
+    }
     const auth = getFirebaseAuth();
     if (auth) await signOut(auth);
   };
 
-  // Upload e parse de PDF (Crewtopia determinístico ou Claude fallback)
+  const linkPublico = originUrl
+    ? `${originUrl}/t/${perfil.slug}`
+    : `/t/${perfil.slug}`;
+
+  const copiarLinkPublico = () => {
+    navigator.clipboard.writeText(linkPublico);
+    toast.success('Link do seu radar copiado!');
+  };
+
+  const compartilharWhatsapp = () => {
+    const conviteAtivo = perfil.exigirConvite
+      ? convites.find((c) => c.ativo)
+      : null;
+    const url = conviteAtivo
+      ? `${linkPublico}?convite=${conviteAtivo.codigo}`
+      : linkPublico;
+    const texto = `Acompanhe meus voos e minha escala ao vivo no BordoLive: ${url}`;
+    window.open(
+      `https://wa.me/?text=${encodeURIComponent(texto)}`,
+      '_blank',
+      'noopener,noreferrer'
+    );
+  };
+
+  // Upload e parse de PDF
   const handlePdfUpload = async (file: File) => {
     setParseando(true);
     setAvisosParser([]);
@@ -350,6 +380,7 @@ export function AdminDashboard() {
       const fd = new FormData();
       fd.append('file', file);
       fd.append('mes', mesAtual);
+      fd.append('baseIata', perfil.baseIata || 'GRU');
       fd.append('fusoHorario', fusoPdf);
       fd.append('inferirPernoites', String(inferirPernoites));
       fd.append('salvarNoFirebase', String(salvarAutomatico));
@@ -406,16 +437,16 @@ export function AdminDashboard() {
       setAbaAtiva('revisao');
 
       if (data.salvoNoFirebase) {
-        if (data.demoPersist) {
+        if (data.demoPersist && activeUid) {
           const modoAtual = form.getValues('modo');
           const mesDestino = data.mesReferencia ?? form.getValues('mes');
           const { eventosFinais, passadosPreservados, futurosSubstituidos } =
             calcularMudancasImportacao(
-              lerEventosMesDemo(mesDestino),
+              lerEventosMesDemo(mesDestino, activeUid),
               eventosExtraidos,
               modoAtual
             );
-          salvarEventosMesDemo(mesDestino, eventosFinais);
+          salvarEventosMesDemo(mesDestino, eventosFinais, activeUid);
           if (data.importacao) {
             const regDemo: ImportacaoHistorico = {
               ...data.importacao,
@@ -423,14 +454,15 @@ export function AdminDashboard() {
               futurosSubstituidos,
               totalEventos: eventosFinais.length,
             };
-            setImportacoes(salvarImportacaoDemo(regDemo));
+            setImportacoes(salvarImportacaoDemo(regDemo, activeUid));
           }
           const deveAtivarDemo =
-            mesDestino <= mesHoje || lerEventosMesDemo(mesHoje).length === 0;
+            mesDestino <= mesHoje ||
+            lerEventosMesDemo(mesHoje, activeUid).length === 0;
           if (data.mesReferencia && deveAtivarDemo) {
-            const nextCfg = { ...config, mesAtivo: data.mesReferencia };
-            setConfig(nextCfg);
-            salvarConfigDemo(nextCfg);
+            const nextPerfil = { ...perfil, mesAtivo: data.mesReferencia };
+            setPerfil(nextPerfil);
+            atualizarPerfilDemo(activeUid, { mesAtivo: data.mesReferencia });
           }
         } else if (data.importacao) {
           setImportacoes((prev) => [data.importacao!, ...prev].slice(0, 30));
@@ -489,6 +521,7 @@ export function AdminDashboard() {
         body: JSON.stringify({
           texto: textoManual,
           mes: form.getValues('mes'),
+          baseIata: perfil.baseIata || 'GRU',
           ano: anoOverride.trim() ? Number(anoOverride.trim()) : undefined,
           fusoHorario: fusoPdf,
           inferirPernoites,
@@ -538,45 +571,42 @@ export function AdminDashboard() {
       setAbaAtiva('revisao');
 
       if (data.salvoNoFirebase) {
-        if (data.demoPersist) {
+        if (data.demoPersist && activeUid) {
           const modoAtual = form.getValues('modo');
           const mesDestino = data.mesReferencia ?? form.getValues('mes');
           const { eventosFinais, passadosPreservados, futurosSubstituidos } =
             calcularMudancasImportacao(
-              lerEventosMesDemo(mesDestino),
+              lerEventosMesDemo(mesDestino, activeUid),
               eventosExtraidos,
               modoAtual
             );
-          salvarEventosMesDemo(mesDestino, eventosFinais);
+          salvarEventosMesDemo(mesDestino, eventosFinais, activeUid);
           if (data.importacao) {
             setImportacoes(
-              salvarImportacaoDemo({
-                ...data.importacao,
-                passadosPreservados,
-                futurosSubstituidos,
-                totalEventos: eventosFinais.length,
-              })
+              salvarImportacaoDemo(
+                {
+                  ...data.importacao,
+                  passadosPreservados,
+                  futurosSubstituidos,
+                  totalEventos: eventosFinais.length,
+                },
+                activeUid
+              )
             );
           }
           const deveAtivarDemo =
-            mesDestino <= mesHoje || lerEventosMesDemo(mesHoje).length === 0;
+            mesDestino <= mesHoje ||
+            lerEventosMesDemo(mesHoje, activeUid).length === 0;
           if (data.mesReferencia && deveAtivarDemo) {
-            const nextCfg = { ...config, mesAtivo: data.mesReferencia };
-            setConfig(nextCfg);
-            salvarConfigDemo(nextCfg);
+            const nextPerfil = { ...perfil, mesAtivo: data.mesReferencia };
+            setPerfil(nextPerfil);
+            atualizarPerfilDemo(activeUid, { mesAtivo: data.mesReferencia });
           }
         } else if (data.importacao) {
           setImportacoes((prev) => [data.importacao!, ...prev].slice(0, 30));
         }
-        const avisoMesAtual =
-          data.mesAtivado === false &&
-          data.mesAtivoAtual &&
-          data.mesReferencia &&
-          data.mesAtivoAtual !== data.mesReferencia
-            ? ` A escala de ${formatarMesAno(data.mesAtivoAtual)} continua ativa hoje.`
-            : '';
         toast.success(
-          `Escala processada e salva (${eventosExtraidos.length} eventos)!${avisoMesAtual}`
+          `Escala processada e salva (${eventosExtraidos.length} eventos)!`
         );
       } else {
         toast.success(
@@ -604,7 +634,7 @@ export function AdminDashboard() {
         headers,
         body: JSON.stringify({
           ...values,
-          tripulante: tripulanteDetectado,
+          tripulante: tripulanteDetectado || perfil.nomeExibicao,
           formato: formatoDetectado ?? 'manual',
           nomeArquivo: arquivoOrigem,
         }),
@@ -627,32 +657,36 @@ export function AdminDashboard() {
         return;
       }
 
-      if (data.demo) {
+      if (data.demo && activeUid) {
         const mesHoje = getMesReferencia();
         const { eventosFinais, passadosPreservados, futurosSubstituidos } =
           calcularMudancasImportacao(
-            lerEventosMesDemo(values.mes),
+            lerEventosMesDemo(values.mes, activeUid),
             values.eventos,
             values.modo
           );
-        salvarEventosMesDemo(values.mes, eventosFinais);
+        salvarEventosMesDemo(values.mes, eventosFinais, activeUid);
         if (data.importacao) {
           setImportacoes(
-            salvarImportacaoDemo({
-              ...data.importacao,
-              passadosPreservados,
-              futurosSubstituidos,
-              totalEventos: eventosFinais.length,
-            })
+            salvarImportacaoDemo(
+              {
+                ...data.importacao,
+                passadosPreservados,
+                futurosSubstituidos,
+                totalEventos: eventosFinais.length,
+              },
+              activeUid
+            )
           );
         }
         const deveAtivarDemo =
           values.ativarMes &&
-          (values.mes <= mesHoje || lerEventosMesDemo(mesHoje).length === 0);
+          (values.mes <= mesHoje ||
+            lerEventosMesDemo(mesHoje, activeUid).length === 0);
         if (deveAtivarDemo) {
-          const nextCfg = { ...config, mesAtivo: values.mes };
-          setConfig(nextCfg);
-          salvarConfigDemo(nextCfg);
+          const nextPerfil = { ...perfil, mesAtivo: values.mes };
+          setPerfil(nextPerfil);
+          atualizarPerfilDemo(activeUid, { mesAtivo: values.mes });
         }
       } else if (data.importacao) {
         setImportacoes((prev) => [data.importacao!, ...prev].slice(0, 30));
@@ -667,7 +701,7 @@ export function AdminDashboard() {
         data.mesAtivoAtual &&
         data.mesAtivoAtual !== values.mes
           ? ` A escala de ${formatarMesAno(data.mesAtivoAtual)} continua ativa hoje e ${formatarMesAno(values.mes)} já aparece na sequência.`
-          : ' A família já pode ver.';
+          : ' Seus contatos já podem acompanhar no seu link.';
       toast.success(
         `Escala ${formatarMesAno(values.mes)} publicada${detalhe}!${avisoMesAtual}`
       );
@@ -725,7 +759,7 @@ export function AdminDashboard() {
       }
       const next = [data.convite, ...convites];
       setConvites(next);
-      if (data.demo) salvarConvitesDemo(next);
+      if (data.demo && activeUid) salvarConvitesDemo(next, activeUid);
       setNovoRotulo('');
       setNovoCodigo('');
       toast.success(`Convite "${data.convite.codigo}" criado!`);
@@ -750,7 +784,7 @@ export function AdminDashboard() {
         c.id === conv.id ? { ...c, ativo: nextAtivo } : c
       );
       setConvites(next);
-      if (!firebaseAtivo) salvarConvitesDemo(next);
+      if (!firebaseAtivo && activeUid) salvarConvitesDemo(next, activeUid);
     }
   };
 
@@ -763,123 +797,84 @@ export function AdminDashboard() {
     if (res.ok) {
       const next = convites.filter((c) => c.id !== id);
       setConvites(next);
-      if (!firebaseAtivo) salvarConvitesDemo(next);
+      if (!firebaseAtivo && activeUid) salvarConvitesDemo(next, activeUid);
       toast.success('Convite removido.');
     }
   };
 
   const copiarLinkConvite = (codigo: string) => {
-    const url = `${window.location.origin}/?convite=${codigo}`;
+    const url = `${window.location.origin}/t/${perfil.slug}?convite=${codigo}`;
     navigator.clipboard.writeText(url);
     toast.success('Link do convite copiado!');
   };
 
-  // Salvar configurações
-  const handleSalvarConfig = async () => {
+  // Salvar perfil e privacidade
+  const handleSalvarPerfil = async () => {
+    setSalvandoPerfil(true);
     try {
+      const payload = {
+        nomeExibicao: perfil.nomeExibicao.trim(),
+        slug: normalizarSlug(perfil.slug),
+        cargo: perfil.cargo?.trim() || '',
+        companhia: perfil.companhia?.trim() || '',
+        baseIata: perfil.baseIata.trim().toUpperCase(),
+        cidadeCasa: perfil.cidadeCasa?.trim() || '',
+        estadoCasa: perfil.estadoCasa?.trim().toUpperCase() || '',
+        estiloAvatar: perfil.estiloAvatar || 'comissario',
+        modoPrivacidade: perfil.modoPrivacidade,
+        atrasoPrivacidadeMinutos: perfil.atrasoPrivacidadeMinutos,
+        tempoDeslocamentoMinutos: perfil.tempoDeslocamentoMinutos ?? 0,
+        exigirConvite: perfil.exigirConvite,
+      };
+
+      if (!firebaseAtivo && activeUid) {
+        const resDemo = atualizarPerfilDemo(activeUid, payload);
+        if (!resDemo.ok) {
+          toast.error(resDemo.error);
+          return;
+        }
+        setPerfil(resDemo.perfil);
+        toast.success('Perfil e preferências salvos!');
+        return;
+      }
+
       const headers = {
         'Content-Type': 'application/json',
         ...(await getAuthHeaders()),
       };
-      const res = await fetch('/api/configuracoes', {
+      const res = await fetch('/api/conta', {
         method: 'PUT',
         headers,
-        body: JSON.stringify(config),
+        body: JSON.stringify(payload),
       });
       const data = (await res.json()) as {
         ok?: boolean;
-        demo?: boolean;
+        perfil?: PerfilTripulante;
         error?: string;
       };
       if (!res.ok) {
-        toast.error(data.error || 'Erro ao salvar configurações.');
+        toast.error(data.error || 'Erro ao salvar perfil.');
         return;
       }
-      if (data.demo) salvarConfigDemo(config);
-      toast.success('Configurações de privacidade e acesso salvas!');
+      if (data.perfil) setPerfil(data.perfil);
+      toast.success('Perfil, link público e privacidade salvos!');
     } catch {
       toast.error('Erro ao salvar configurações.');
+    } finally {
+      setSalvandoPerfil(false);
     }
   };
 
-  // Tela de carregamento
   if (authLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center text-sm text-slate-500">
-        Verificando autenticação...
+        Verificando sua conta no BordoLive...
       </div>
     );
   }
 
-  // Tela de Login Admin (quando Firebase está configurado e usuário não é admin)
-  if (firebaseAtivo && (!user || !isAdmin)) {
-    return (
-      <div className="min-h-screen flex items-center justify-center p-4 bg-slate-50 dark:bg-slate-950">
-        <Card className="w-full max-w-md">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Shield className="w-5 h-5 text-sky-600" />
-              Área do Administrador
-            </CardTitle>
-            <CardDescription>
-              Apenas contas com a claim <code>admin: true</code> podem enviar e
-              publicar a escala do Felipe.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {user && !isAdmin && (
-              <Alert variant="destructive">
-                <div>
-                  <AlertTitle>Conta sem permissão admin</AlertTitle>
-                  <AlertDescription>
-                    Logado como {user.email}, mas a claim{' '}
-                    <code>admin: true</code> não está ativa. Execute{' '}
-                    <code>node scripts/set-admin-claim.mjs {user.email}</code>.
-                  </AlertDescription>
-                </div>
-              </Alert>
-            )}
-
-            <Button onClick={handleLoginGoogle} className="w-full">
-              Entrar com Google
-            </Button>
-
-            <form onSubmit={handleLoginEmail} className="space-y-2.5 pt-2 border-t">
-              <Input
-                type="email"
-                placeholder="E-mail do admin"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-              />
-              <Input
-                type="password"
-                placeholder="Senha"
-                value={senha}
-                onChange={(e) => setSenha(e.target.value)}
-                required
-              />
-              <Button type="submit" variant="outline" className="w-full">
-                Entrar com e-mail e senha
-              </Button>
-            </form>
-
-            <div className="flex justify-between pt-2">
-              <Button variant="ghost" size="sm" asChild>
-                <Link href="/">
-                  <ArrowLeft className="w-3.5 h-3.5" /> Voltar ao mapa
-                </Link>
-              </Button>
-              {user && (
-                <Button variant="ghost" size="sm" onClick={handleLogout}>
-                  <LogOut className="w-3.5 h-3.5" /> Sair
-                </Button>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-    );
+  if (!autenticado) {
+    return <AuthCard onSuccess={sincronizarDemo} />;
   }
 
   return (
@@ -887,62 +882,119 @@ export function AdminDashboard() {
       <header className="sticky top-0 z-30 border-b border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 backdrop-blur">
         <div className="max-w-6xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-            <Button variant="ghost" size="sm" className="px-2 sm:px-3 shrink-0" asChild>
-              <Link href="/">
-                <ArrowLeft className="w-4 h-4" />
-                <span className="hidden xs:inline sm:inline">Mapa</span>
-              </Link>
-            </Button>
-            <Button variant="outline" size="sm" className="h-8 px-2.5 text-xs shrink-0" asChild>
-              <Link href="/?simular=1">
-                <Sparkles className="w-3.5 h-3.5 text-sky-500" />
-                <span className="hidden sm:inline">Simular estados</span>
-                <span className="sm:hidden">Simular</span>
-              </Link>
-            </Button>
+            <Link
+              href="/"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-sky-600 text-white flex items-center justify-center shadow-sm shrink-0 hover:bg-sky-700 transition-colors"
+              title="Início BordoLive"
+            >
+              <Plane className="w-4 h-4 sm:w-5 sm:h-5" />
+            </Link>
             <div className="min-w-0">
-              <h1 className="font-bold text-sm sm:text-base truncate">
-                Painel Admin · Escala
-              </h1>
+              <div className="flex items-center gap-1.5">
+                <h1 className="font-bold text-sm sm:text-base truncate">
+                  BordoLive · {perfil.nomeExibicao}
+                </h1>
+              </div>
               <p className="text-[11px] text-slate-500 hidden sm:block truncate">
-                Upload do PDF, revisão, publicação e convites
+                Gerencie sua escala, convites e link de acompanhamento
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {!firebaseAtivo && (
-              <Badge variant="secondary" className="hidden sm:inline-flex">
-                <Sparkles className="w-3 h-3 text-sky-500" /> Admin Demo
-              </Badge>
-            )}
-            {user && (
-              <Button variant="outline" size="sm" className="h-8 px-2.5" onClick={handleLogout}>
-                <LogOut className="w-3.5 h-3.5" /> Sair
-              </Button>
-            )}
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 px-2.5 text-xs"
+              asChild
+            >
+              <Link href={`/t/${perfil.slug}`}>
+                <ExternalLink className="w-3.5 h-3.5 text-sky-600" />
+                <span className="hidden sm:inline">Meu radar</span>
+              </Link>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 px-2.5 text-xs hidden md:inline-flex"
+              asChild
+            >
+              <Link href={`/t/${perfil.slug}?simular=1`}>
+                <Sparkles className="w-3.5 h-3.5 text-sky-500" />
+                Simular estados
+              </Link>
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8 px-2.5 text-xs"
+              onClick={handleLogout}
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden xs:inline sm:inline">Sair</span>
+            </Button>
           </div>
         </div>
       </header>
 
       <main className="max-w-6xl mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-4 sm:space-y-5">
-        {/* Status das integrações de servidor */}
+        {/* Banner de Compartilhamento do Radar Pessoal */}
+        <Card className="border-sky-200/80 dark:border-sky-900/60 bg-gradient-to-r from-sky-50/80 via-white to-indigo-50/60 dark:from-sky-950/40 dark:via-slate-900 dark:to-indigo-950/30">
+          <CardContent className="p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold uppercase tracking-wider text-sky-700 dark:text-sky-400 flex items-center gap-1">
+                  <Share2 className="w-3.5 h-3.5" /> Seu link para família e amigos
+                </span>
+                <Badge variant={perfil.exigirConvite ? 'secondary' : 'live'}>
+                  {perfil.exigirConvite ? 'Privado (exige convite)' : 'Link aberto'}
+                </Badge>
+              </div>
+              <div className="font-mono text-sm sm:text-base font-semibold text-slate-900 dark:text-slate-100 truncate">
+                {linkPublico}
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Base <strong>{perfil.baseIata}</strong>
+                {perfil.companhia ? ` · ${perfil.companhia}` : ''}
+                {perfil.exigirConvite
+                  ? ' · Gere e compartilhe convites na aba Convites.'
+                  : ' · Qualquer pessoa com este link acompanha seus voos e folgas em tempo real.'}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Button size="sm" variant="outline" onClick={copiarLinkPublico}>
+                <Copy className="w-3.5 h-3.5" /> Copiar link
+              </Button>
+              <Button size="sm" variant="outline" onClick={compartilharWhatsapp}>
+                <MessageCircle className="w-3.5 h-3.5 text-emerald-600" /> WhatsApp
+              </Button>
+              <Button size="sm" asChild>
+                <Link href={`/t/${perfil.slug}`}>
+                  <ExternalLink className="w-3.5 h-3.5" /> Abrir radar
+                </Link>
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
+        {/* Status dos serviços */}
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <Badge variant={statusServicos.firebaseConfigurado ? 'live' : 'secondary'}>
-            Firebase Admin: {statusServicos.firebaseConfigurado ? 'Conectado' : 'Modo local'}
+          <Badge variant={firebaseAtivo && statusServicos.firebaseConfigurado ? 'live' : 'secondary'}>
+            Nuvem: {firebaseAtivo && statusServicos.firebaseConfigurado ? 'Firebase conectado' : 'Modo demonstração local'}
           </Badge>
           <Badge variant={statusServicos.claudeConfigurado ? 'live' : 'secondary'}>
-            Claude PDF Parser: {statusServicos.claudeConfigurado ? 'Ativo' : 'Fallback local'}
+            Leitor de PDF: Crewtopia Nativo{statusServicos.claudeConfigurado ? ' + IA' : ''}
           </Badge>
           <Badge variant="live">
-            ADS-B ao vivo: adsb.lol + airplanes.live (Ativo · sem chave)
+            Rastreamento ADS-B ao vivo: Ativo
           </Badge>
         </div>
 
         <Tabs value={abaAtiva} onValueChange={setAbaAtiva}>
           <TabsList className="grid w-full grid-cols-2 sm:grid-cols-4 h-auto sm:h-10 gap-1 max-w-2xl">
             <TabsTrigger value="upload" className="text-xs sm:text-sm py-2 sm:py-1.5">
-              <Upload className="w-3.5 h-3.5" /> PDF
+              <Upload className="w-3.5 h-3.5" /> Escala (PDF)
             </TabsTrigger>
             <TabsTrigger value="revisao" className="text-xs sm:text-sm py-2 sm:py-1.5">
               <FileText className="w-3.5 h-3.5" /> Revisão ({fields.length})
@@ -951,7 +1003,7 @@ export function AdminDashboard() {
               <KeyRound className="w-3.5 h-3.5" /> Convites
             </TabsTrigger>
             <TabsTrigger value="config" className="text-xs sm:text-sm py-2 sm:py-1.5">
-              <Shield className="w-3.5 h-3.5" /> Privacidade
+              <UserCog className="w-3.5 h-3.5" /> Perfil e Privacidade
             </TabsTrigger>
           </TabsList>
 
@@ -961,62 +1013,65 @@ export function AdminDashboard() {
               <CardHeader>
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <CardTitle>Processador de PDF Crewtopia</CardTitle>
+                    <CardTitle>Importar escala mensal (PDF)</CardTitle>
                     <CardDescription>
-                      Extrai automaticamente voos (regulares e <code>Extra</code>
-                      ), reservas/sobreavisos (<code>ASB</code>/<code>HSB</code>
-                      ), folgas (<code>DO</code>/<code>DR</code>/
-                      <code>OFF</code>), datas que viram o dia e pernoites fora
-                      da base — sem depender de IA paga.
+                      Compatível com Crewtopia (voos regulares, <code>Extra</code>,{' '}
+                      <code>ASB</code>/<code>HSB</code>, <code>DO</code>/<code>DR</code>/
+                      <code>OFF</code> e pernoites fora da base <strong>{perfil.baseIata}</strong>) e escalas de outras companhias.
                     </CardDescription>
                   </div>
                   <Badge variant="live">Crewtopia Nativo</Badge>
                 </div>
               </CardHeader>
               <CardContent className="space-y-5">
-                {/* Opções do processador */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-800/40 border">
                   <div>
                     <label className="text-xs font-medium text-slate-500">
                       Fuso horário no PDF
                     </label>
-                    <select
+                    <Select
                       value={fusoPdf}
-                      onChange={(e) =>
-                        setFusoPdf(
-                          e.target.value as 'America/Sao_Paulo' | 'UTC'
-                        )
+                      onValueChange={(v) =>
+                        setFusoPdf(v as 'America/Sao_Paulo' | 'UTC')
                       }
-                      className="mt-1 flex h-9 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-xs"
                     >
-                      <option value="America/Sao_Paulo">
-                        Horário de Brasília (BRT · padrão Crewtopia)
-                      </option>
-                      <option value="UTC">UTC (Zulu)</option>
-                    </select>
+                      <SelectTrigger className="mt-1 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="America/Sao_Paulo">
+                          Horário de Brasília (BRT · padrão Crewtopia)
+                        </SelectItem>
+                        <SelectItem value="UTC">UTC (Zulu)</SelectItem>
+                      </SelectContent>
+                    </Select>
                   </div>
 
                   <div>
                     <label className="text-xs font-medium text-slate-500">
                       Ao reimportar no mesmo mês
                     </label>
-                    <select
+                    <Select
                       value={form.watch('modo')}
-                      onChange={(e) =>
-                        form.setValue('modo', e.target.value as ModoPublicacao)
+                      onValueChange={(v) =>
+                        form.setValue('modo', v as ModoPublicacao)
                       }
-                      className="mt-1 flex h-9 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-xs"
                     >
-                      <option value="atualizar-futuros">
-                        Preservar passados e atualizar futuros (Recomendado)
-                      </option>
-                      <option value="substituir">
-                        Substituir mês inteiro (apaga tudo)
-                      </option>
-                      <option value="complementar">
-                        Complementar (mesclar por ID)
-                      </option>
-                    </select>
+                      <SelectTrigger className="mt-1 text-xs">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="atualizar-futuros">
+                          Preservar passados e atualizar futuros (Recomendado)
+                        </SelectItem>
+                        <SelectItem value="substituir">
+                          Substituir mês inteiro (apaga tudo)
+                        </SelectItem>
+                        <SelectItem value="complementar">
+                          Complementar (mesclar por ID)
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
                   </div>
 
                   <div>
@@ -1042,7 +1097,7 @@ export function AdminDashboard() {
                     </label>
                     <label className="flex items-center justify-between text-xs cursor-pointer">
                       <span className="font-medium text-sky-700 dark:text-sky-300">
-                        Salvar direto no Firebase
+                        Publicar automaticamente
                       </span>
                       <Switch
                         checked={salvarAutomatico}
@@ -1056,13 +1111,13 @@ export function AdminDashboard() {
                   <Upload className="w-8 h-8 text-sky-500 mb-2" />
                   <span className="font-medium text-sm">
                     {parseando
-                      ? 'Extraindo voos e salvando dados...'
+                      ? 'Extraindo voos e processando escala...'
                       : salvarAutomatico
-                        ? 'Clique para enviar o PDF e salvar direto no Firebase'
-                        : 'Clique para enviar o PDF da escala Crewtopia'}
+                        ? 'Clique para enviar o PDF e publicar direto no seu radar'
+                        : 'Clique para enviar o PDF da sua escala'}
                   </span>
                   <span className="text-xs text-slate-500 mt-1">
-                    PDF até 10 MB · processado no servidor e salvo no Firestore
+                    PDF até 10 MB · armazenado com privacidade na sua conta
                   </span>
                   <input
                     type="file"
@@ -1078,9 +1133,9 @@ export function AdminDashboard() {
                 </label>
 
                 <div className="space-y-2 pt-2 border-t">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-sm font-medium">
-                      Ou cole o texto do PDF Crewtopia para testar agora
+                      Ou cole o texto da escala para testar agora
                     </span>
                     <Button
                       type="button"
@@ -1095,7 +1150,7 @@ export function AdminDashboard() {
                     rows={7}
                     value={textoManual}
                     onChange={(e) => setTextoManual(e.target.value)}
-                    placeholder="Cole aqui o texto extraído da escala Crewtopia..."
+                    placeholder="Cole aqui o texto extraído da sua escala..."
                     className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 p-3 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-sky-500"
                   />
                   <Button
@@ -1106,7 +1161,7 @@ export function AdminDashboard() {
                     {parseando
                       ? 'Processando...'
                       : salvarAutomatico
-                        ? 'Processar e salvar no Firebase'
+                        ? 'Processar e publicar'
                         : 'Processar e ir para revisão'}
                   </Button>
                 </div>
@@ -1123,9 +1178,7 @@ export function AdminDashboard() {
                       Histórico de importações
                     </CardTitle>
                     <CardDescription>
-                      Registro de todas as escalas publicadas no Firebase, com
-                      quantidade de eventos passados preservados e futuros
-                      atualizados.
+                      Escalas publicadas na sua conta BordoLive.
                     </CardDescription>
                   </div>
                   <Badge variant="secondary">{importacoes.length}</Badge>
@@ -1140,16 +1193,13 @@ export function AdminDashboard() {
                       <TableHead>Arquivo</TableHead>
                       <TableHead>Modo</TableHead>
                       <TableHead>Resultado</TableHead>
-                      <TableHead className="hidden sm:table-cell">
-                        Publicado por
-                      </TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {importacoes.length === 0 ? (
                       <TableRow>
                         <TableCell
-                          colSpan={6}
+                          colSpan={5}
                           className="text-center text-slate-500 py-8 text-xs sm:text-sm"
                         >
                           Nenhuma importação registrada ainda. Assim que você
@@ -1180,7 +1230,10 @@ export function AdminDashboard() {
                             </div>
                           </TableCell>
                           <TableCell>
-                            <Badge variant="secondary" className="text-[11px] whitespace-nowrap">
+                            <Badge
+                              variant="secondary"
+                              className="text-[11px] whitespace-nowrap"
+                            >
                               {MODO_LABEL[imp.modo] ?? imp.modo}
                             </Badge>
                           </TableCell>
@@ -1195,9 +1248,6 @@ export function AdminDashboard() {
                                 {imp.futurosSubstituidos} antigos trocados
                               </div>
                             )}
-                          </TableCell>
-                          <TableCell className="hidden sm:table-cell text-xs text-slate-500">
-                            {imp.publicadoPor || 'Admin local'}
                           </TableCell>
                         </TableRow>
                       ))
@@ -1244,7 +1294,7 @@ export function AdminDashboard() {
                 <div className="rounded-xl border bg-white dark:bg-slate-900 p-3 col-span-2 sm:col-span-1">
                   <div className="text-[11px] text-slate-500">Tripulante</div>
                   <div className="text-xs font-bold truncate mt-1">
-                    {tripulanteDetectado || config.nomePiloto}
+                    {tripulanteDetectado || perfil.nomeExibicao}
                   </div>
                 </div>
               </div>
@@ -1287,7 +1337,7 @@ export function AdminDashboard() {
                     append({
                       id: `manual-${Date.now()}`,
                       tipo: 'voo',
-                      origem: config.baseIata || 'GRU',
+                      origem: perfil.baseIata || 'GRU',
                       destino: 'LIS',
                       inicioUtc: agoraIso,
                       fimUtc: mais2h,
@@ -1315,20 +1365,27 @@ export function AdminDashboard() {
                     <label className="text-xs font-medium text-slate-500">
                       Modo de publicação
                     </label>
-                    <select
-                      {...form.register('modo')}
-                      className="mt-1 flex h-9 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm"
+                    <Select
+                      value={form.watch('modo')}
+                      onValueChange={(v) =>
+                        form.setValue('modo', v as ModoPublicacao)
+                      }
                     >
-                      <option value="atualizar-futuros">
-                        Preservar passados e atualizar futuros (Recomendado)
-                      </option>
-                      <option value="substituir">
-                        Substituir mês inteiro (apaga tudo)
-                      </option>
-                      <option value="complementar">
-                        Complementar (mesclar por ID)
-                      </option>
-                    </select>
+                      <SelectTrigger className="mt-1">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="atualizar-futuros">
+                          Preservar passados e atualizar futuros (Recomendado)
+                        </SelectItem>
+                        <SelectItem value="substituir">
+                          Substituir mês inteiro (apaga tudo)
+                        </SelectItem>
+                        <SelectItem value="complementar">
+                          Complementar (mesclar por ID)
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
                   </div>
                   <div className="flex flex-col justify-end pb-1 gap-1">
                     <label className="flex items-center gap-2 text-sm cursor-pointer">
@@ -1336,7 +1393,7 @@ export function AdminDashboard() {
                         checked={form.watch('ativarMes')}
                         onCheckedChange={(v) => form.setValue('ativarMes', v)}
                       />
-                      Tornar mês ativo no app
+                      Tornar mês ativo no radar
                     </label>
                     {form.watch('mes') > getMesReferencia() && (
                       <span className="text-[11px] text-slate-500 leading-tight">
@@ -1365,8 +1422,8 @@ export function AdminDashboard() {
                           colSpan={6}
                           className="text-center text-slate-500 py-8"
                         >
-                          Nenhum evento na fila de revisão. Faça upload de um
-                          PDF ou adicione eventos manualmente.
+                          Nenhum evento na fila de revisão. Envie um PDF na aba
+                          Escala ou adicione eventos manualmente.
                         </TableCell>
                       </TableRow>
                     ) : (
@@ -1375,23 +1432,34 @@ export function AdminDashboard() {
                         return (
                           <TableRow
                             key={field.id}
-                            className={ev?.cancelado ? 'opacity-50 line-through' : ''}
+                            className={
+                              ev?.cancelado ? 'opacity-50 line-through' : ''
+                            }
                           >
                             <TableCell className="capitalize font-medium">
                               <div className="flex flex-wrap items-center gap-1">
                                 <Badge variant="secondary">{ev?.tipo}</Badge>
                                 {ev?.codigoAtividade && (
-                                  <Badge variant="outline" className="font-mono text-[10px]">
+                                  <Badge
+                                    variant="outline"
+                                    className="font-mono text-[10px]"
+                                  >
                                     {ev.codigoAtividade}
                                   </Badge>
                                 )}
                                 {ev?.extra && (
-                                  <Badge variant="estimated" className="text-[10px]">
+                                  <Badge
+                                    variant="estimated"
+                                    className="text-[10px]"
+                                  >
                                     Extra
                                   </Badge>
                                 )}
                                 {ev?.inferido && (
-                                  <Badge variant="outline" className="text-[10px]">
+                                  <Badge
+                                    variant="outline"
+                                    className="text-[10px]"
+                                  >
                                     Auto
                                   </Badge>
                                 )}
@@ -1403,7 +1471,9 @@ export function AdminDashboard() {
                               </div>
                               {(ev?.origem || ev?.destino) && (
                                 <div className="text-[11px] text-slate-500">
-                                  {formatarCidadeEstado(getAeroporto(ev?.origem)) || ev?.origem || '—'}
+                                  {formatarCidadeEstado(getAeroporto(ev?.origem)) ||
+                                    ev?.origem ||
+                                    '—'}
                                   {ev?.destino && ev.destino !== ev.origem
                                     ? ` → ${formatarCidadeEstado(getAeroporto(ev?.destino)) || ev.destino}`
                                     : ''}
@@ -1444,7 +1514,9 @@ export function AdminDashboard() {
                                 onClick={() => {
                                   setEditIndex(index);
                                   setEditDraft({ ...ev });
-                                  setEditInicioBr(formatarDataHoraUtc(ev?.inicioUtc));
+                                  setEditInicioBr(
+                                    formatarDataHoraUtc(ev?.inicioUtc)
+                                  );
                                   setEditFimBr(formatarDataHoraUtc(ev?.fimUtc));
                                 }}
                               >
@@ -1476,22 +1548,23 @@ export function AdminDashboard() {
                     <Send className="w-4 h-4" />
                     {publicando
                       ? 'Publicando...'
-                      : `Publicar escala (${fields.length} eventos)`}
+                      : `Publicar no meu radar (${fields.length} eventos)`}
                   </Button>
                 </div>
               </CardContent>
             </Card>
           </TabsContent>
 
-          {/* ABA 3: CONVITES PARA FAMÍLIA E AMIGOS */}
+          {/* ABA 3: CONVITES */}
           <TabsContent value="convites" className="space-y-4">
             <Card>
               <CardHeader>
                 <CardTitle>Convites para família e amigos</CardTitle>
                 <CardDescription>
-                  Gere links diretos (<code>/?convite=CODIGO</code>) para
-                  compartilhar no WhatsApp. Ative &ldquo;Exigir convite&rdquo;
-                  na aba Privacidade para fechar o acesso público.
+                  Gere links diretos (
+                  <code>/t/{perfil.slug}?convite=CODIGO</code>) para enviar no
+                  WhatsApp. Ative &ldquo;Exigir convite&rdquo; na aba Perfil e
+                  Privacidade para restringir o acesso apenas aos convidados.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-5">
@@ -1523,70 +1596,137 @@ export function AdminDashboard() {
                     <TableRow>
                       <TableHead>Rótulo</TableHead>
                       <TableHead>Código</TableHead>
-                      <TableHead>Status</TableHead>
+                      <TableHead>Ativo</TableHead>
                       <TableHead className="text-right">Ações</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {convites.map((c) => (
-                      <TableRow key={c.id}>
-                        <TableCell className="font-medium">
-                          {c.rotulo}
-                        </TableCell>
-                        <TableCell className="font-mono font-semibold">
-                          {c.codigo}
-                        </TableCell>
-                        <TableCell>
-                          <Switch
-                            checked={c.ativo}
-                            onCheckedChange={() => handleToggleConvite(c)}
-                          />
-                        </TableCell>
-                        <TableCell className="text-right space-x-1">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => copiarLinkConvite(c.codigo)}
-                          >
-                            <Copy className="w-3.5 h-3.5" /> Copiar link
-                          </Button>
-                          <Button
-                            size="icon"
-                            variant="ghost"
-                            onClick={() => handleExcluirConvite(c.id)}
-                          >
-                            <Trash2 className="w-4 h-4 text-red-500" />
-                          </Button>
+                    {convites.length === 0 ? (
+                      <TableRow>
+                        <TableCell
+                          colSpan={4}
+                          className="text-center text-slate-500 py-8 text-xs sm:text-sm"
+                        >
+                          Nenhum convite criado ainda. Crie um acima para
+                          compartilhar acesso exclusivo ao seu radar.
                         </TableCell>
                       </TableRow>
-                    ))}
+                    ) : (
+                      convites.map((c) => (
+                        <TableRow key={c.id}>
+                          <TableCell className="font-medium">
+                            {c.rotulo}
+                          </TableCell>
+                          <TableCell className="font-mono font-semibold">
+                            {c.codigo}
+                          </TableCell>
+                          <TableCell>
+                            <Switch
+                              checked={c.ativo}
+                              onCheckedChange={() => handleToggleConvite(c)}
+                            />
+                          </TableCell>
+                          <TableCell className="text-right space-x-1">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => copiarLinkConvite(c.codigo)}
+                            >
+                              <Copy className="w-3.5 h-3.5" /> Copiar link
+                            </Button>
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              onClick={() => handleExcluirConvite(c.id)}
+                            >
+                              <Trash2 className="w-4 h-4 text-red-500" />
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      ))
+                    )}
                   </TableBody>
                 </Table>
               </CardContent>
             </Card>
           </TabsContent>
 
-          {/* ABA 4: PRIVACIDADE E CONFIGURAÇÕES */}
+          {/* ABA 4: PERFIL E PRIVACIDADE */}
           <TabsContent value="config">
             <Card>
               <CardHeader>
-                <CardTitle>Privacidade e preferências</CardTitle>
+                <CardTitle className="flex items-center gap-2">
+                  <Shield className="w-4 h-4 text-sky-600" />
+                  Perfil do tripulante e privacidade
+                </CardTitle>
                 <CardDescription>
-                  Defina o nome exibido, base, atraso opcional na posição e a
-                  trava de convites para família e amigos.
+                  Personalize como você aparece no mapa, seu link público, base
+                  operacional, cidade de folga e controles de privacidade.
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-4 max-w-xl">
+              <CardContent className="space-y-5 max-w-2xl">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="text-xs font-medium text-slate-500">
-                      Nome exibido
+                      Nome exibido no radar
                     </label>
                     <Input
-                      value={config.nomePiloto}
+                      value={perfil.nomeExibicao}
                       onChange={(e) =>
-                        setConfig({ ...config, nomePiloto: e.target.value })
+                        setPerfil({ ...perfil, nomeExibicao: e.target.value })
                       }
+                      className="mt-1"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-medium text-slate-500">
+                      Link público personalizado
+                    </label>
+                    <div className="mt-1 flex items-center rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 overflow-hidden focus-within:ring-2 focus-within:ring-sky-500">
+                      <span className="px-2.5 text-xs text-slate-400 bg-slate-50 dark:bg-slate-900 h-9 flex items-center border-r border-slate-200 dark:border-slate-800 font-mono">
+                        /t/
+                      </span>
+                      <input
+                        value={perfil.slug}
+                        onChange={(e) =>
+                          setPerfil({
+                            ...perfil,
+                            slug: e.target.value
+                              .toLowerCase()
+                              .replace(/[^a-z0-9-]/g, ''),
+                          })
+                        }
+                        className="h-9 w-full px-2.5 text-sm font-mono bg-transparent focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="text-xs font-medium text-slate-500">
+                      Função / Cargo
+                    </label>
+                    <Input
+                      value={perfil.cargo || ''}
+                      onChange={(e) =>
+                        setPerfil({ ...perfil, cargo: e.target.value })
+                      }
+                      placeholder="Comissário(a) de Bordo"
+                      className="mt-1"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-slate-500">
+                      Companhia aérea (opcional)
+                    </label>
+                    <Input
+                      value={perfil.companhia || ''}
+                      onChange={(e) =>
+                        setPerfil({ ...perfil, companhia: e.target.value })
+                      }
+                      placeholder="LATAM, Azul, GOL..."
                       className="mt-1"
                     />
                   </div>
@@ -1594,61 +1734,171 @@ export function AdminDashboard() {
                     <label className="text-xs font-medium text-slate-500">
                       Aeroporto Base (IATA)
                     </label>
-                    <Input
-                      value={config.baseIata}
-                      maxLength={3}
-                      onChange={(e) =>
-                        setConfig({
-                          ...config,
-                          baseIata: e.target.value.toUpperCase(),
+                    <AeroportoCombobox
+                      value={perfil.baseIata}
+                      onValueChange={(iata) =>
+                        setPerfil({
+                          ...perfil,
+                          baseIata: iata,
                         })
                       }
-                      className="mt-1 uppercase font-mono"
+                      className="mt-1"
                     />
                   </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="sm:col-span-2">
+                    <label className="text-xs font-medium text-slate-500">
+                      Cidade de casa / folga (opcional · padrão: cidade da base)
+                    </label>
+                    <Input
+                      value={perfil.cidadeCasa || ''}
+                      onChange={(e) =>
+                        setPerfil({ ...perfil, cidadeCasa: e.target.value })
+                      }
+                      placeholder="Ex.: São Paulo, Santos, Campinas, Niterói..."
+                      className="mt-1"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-medium text-slate-500">
+                      UF / Estado (opcional)
+                    </label>
+                    <Input
+                      value={perfil.estadoCasa || ''}
+                      maxLength={4}
+                      onChange={(e) =>
+                        setPerfil({
+                          ...perfil,
+                          estadoCasa: e.target.value.toUpperCase(),
+                        })
+                      }
+                      placeholder="SP"
+                      className="mt-1 uppercase"
+                    />
+                  </div>
+                </div>
+
+                {/* Seletor de avatar */}
+                <div className="space-y-2">
+                  <label className="text-xs font-medium text-slate-500 block">
+                    Avatar exibido no mapa
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    {AVATARES.map((av) => (
+                      <button
+                        key={av.id}
+                        type="button"
+                        onClick={() =>
+                          setPerfil({ ...perfil, estiloAvatar: av.id })
+                        }
+                        className={`flex flex-col items-center p-2.5 rounded-xl border transition-all ${
+                          (perfil.estiloAvatar || 'comissario') === av.id
+                            ? 'border-sky-500 bg-sky-50/70 dark:bg-sky-950/40 ring-1 ring-sky-500'
+                            : 'border-slate-200 dark:border-slate-800 hover:border-slate-300'
+                        }`}
+                      >
+                        <Caricatura
+                          estado="voo"
+                          nome={perfil.nomeExibicao || 'BL'}
+                          estiloAvatar={av.id}
+                          compacto
+                        />
+                        <span className="text-xs font-medium mt-1">
+                          {av.label}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border p-3.5 space-y-2">
+                  <div>
+                    <label className="text-sm font-medium block">
+                      Trajeto de casa até a base antes do 1º voo
+                    </label>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Quanto tempo antes do primeiro voo saindo de casa o radar
+                      deve exibir que você já está a caminho do aeroporto.
+                    </p>
+                  </div>
+                  <Select
+                    value={String(perfil.tempoDeslocamentoMinutos ?? 0)}
+                    onValueChange={(v) =>
+                      setPerfil({
+                        ...perfil,
+                        tempoDeslocamentoMinutos: Number(v),
+                      })
+                    }
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="0">
+                        Desativado (mostrar apenas após decolagem)
+                      </SelectItem>
+                      <SelectItem value="30">30 minutos antes do 1º voo</SelectItem>
+                      <SelectItem value="45">45 minutos antes do 1º voo</SelectItem>
+                      <SelectItem value="60">1 hora antes do 1º voo</SelectItem>
+                      <SelectItem value="90">1h30 antes do 1º voo</SelectItem>
+                      <SelectItem value="120">2 horas antes do 1º voo</SelectItem>
+                      <SelectItem value="150">2h30 antes do 1º voo</SelectItem>
+                      <SelectItem value="180">3 horas antes do 1º voo</SelectItem>
+                      <SelectItem value="240">4 horas antes do 1º voo</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
 
                 <div className="rounded-xl border p-3.5 space-y-2">
                   <label className="text-sm font-medium block">
                     Atraso opcional de privacidade (minutos)
                   </label>
-                  <select
-                    value={config.atrasoPrivacidadeMinutos}
-                    onChange={(e) =>
-                      setConfig({
-                        ...config,
-                        atrasoPrivacidadeMinutos: Number(e.target.value),
+                  <Select
+                    value={String(perfil.atrasoPrivacidadeMinutos)}
+                    onValueChange={(v) =>
+                      setPerfil({
+                        ...perfil,
+                        atrasoPrivacidadeMinutos: Number(v),
                       })
                     }
-                    className="flex h-9 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm"
                   >
-                    <option value={0}>Sem atraso (tempo real)</option>
-                    <option value={15}>15 minutos de atraso</option>
-                    <option value={30}>30 minutos de atraso</option>
-                    <option value={60}>60 minutos de atraso</option>
-                  </select>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="0">Sem atraso (tempo real)</SelectItem>
+                      <SelectItem value="15">15 minutos de atraso</SelectItem>
+                      <SelectItem value="30">30 minutos de atraso</SelectItem>
+                      <SelectItem value="60">60 minutos de atraso</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
 
                 <div className="flex items-center justify-between rounded-xl border p-3.5">
                   <div>
                     <div className="font-medium text-sm">
-                      Exigir convite para visualizar o mapa
+                      Exigir convite para visualizar meu radar
                     </div>
                     <div className="text-xs text-slate-500">
                       Visitantes precisarão de um link ou código de convite
-                      ativo.
+                      ativo gerado na aba Convites.
                     </div>
                   </div>
                   <Switch
-                    checked={config.exigirConvite}
+                    checked={perfil.exigirConvite}
                     onCheckedChange={(v) =>
-                      setConfig({ ...config, exigirConvite: v })
+                      setPerfil({ ...perfil, exigirConvite: v })
                     }
                   />
                 </div>
 
-                <Button onClick={handleSalvarConfig}>
-                  <CheckCircle2 className="w-4 h-4" /> Salvar configurações
+                <Button onClick={handleSalvarPerfil} disabled={salvandoPerfil}>
+                  <CheckCircle2 className="w-4 h-4" />
+                  {salvandoPerfil
+                    ? 'Salvando...'
+                    : 'Salvar perfil e configurações'}
                 </Button>
               </CardContent>
             </Card>
@@ -1671,7 +1921,7 @@ export function AdminDashboard() {
             <DialogTitle>Editar evento da escala</DialogTitle>
             <DialogDescription>
               Ajuste horários UTC, atrasos operacionais, cancelamento ou
-              transponder OpenSky (icao24).
+              transponder ADS-B (icao24).
             </DialogDescription>
           </DialogHeader>
 
@@ -1682,22 +1932,26 @@ export function AdminDashboard() {
                   <label className="text-xs font-medium text-slate-500">
                     Tipo
                   </label>
-                  <select
+                  <Select
                     value={editDraft.tipo}
-                    onChange={(e) =>
+                    onValueChange={(v) =>
                       setEditDraft({
                         ...editDraft,
-                        tipo: e.target.value as TipoEvento,
+                        tipo: v as TipoEvento,
                       })
                     }
-                    className="mt-1 flex h-9 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 text-sm"
                   >
-                    {TIPOS_EVENTO.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger className="mt-1 capitalize">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {TIPOS_EVENTO.map((t) => (
+                        <SelectItem key={t} value={t} className="capitalize">
+                          {t}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div>
                   <label className="text-xs font-medium text-slate-500">

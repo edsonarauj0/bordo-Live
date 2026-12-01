@@ -13,7 +13,7 @@ export type EventoEscala = {
   inicioUtc: string;        // ISO 8601 UTC
   fimUtc: string;           // ISO 8601 UTC
   numeroVoo?: string;       // ex.: "LA3366"
-  icao24?: string;          // endereço transponder hex OpenSky, ex.: "e48c55"
+  icao24?: string;          // endereço transponder hex ADS-B, ex.: "e48c55"
   callsign?: string;        // callsign ATC, ex.: "TAM3366"
   codigoAtividade?: string; // código Crewtopia: ASB, HSB, DO, DR, OFF, SIM...
   extra?: boolean;          // tripulante extra (deadhead)
@@ -54,14 +54,38 @@ export type PosicaoAoVivo = {
   motivo?: string;
 };
 
+export type EstiloAvatar = 'comissario' | 'comissaria' | 'barba' | 'aviao';
+
 export type ConfiguracoesApp = {
-  nomePiloto: string;
+  uid?: string;
+  slug: string;
+  nomeExibicao: string;
+  cargo?: string;
+  companhia?: string;
   baseIata: string;
+  cidadeCasa?: string;
+  estadoCasa?: string;
+  latCasa?: number | null;
+  lngCasa?: number | null;
+  estiloAvatar?: EstiloAvatar;
   mesAtivo: string; // "YYYY-MM"
   modoPrivacidade: boolean; // apenas cidade, sem detalhes de hotel
   atrasoPrivacidadeMinutos: number; // 0, 15, 30, 60
+  tempoDeslocamentoMinutos?: number; // minutos antes do 1º voo saindo de casa até a base (0 = desativado)
   exigirConvite: boolean;
+  criadoEm?: string;
   atualizadoEm?: string;
+};
+
+export type PerfilTripulante = ConfiguracoesApp & {
+  uid: string;
+};
+
+export type ContaDemo = {
+  uid: string;
+  email: string;
+  senha: string;
+  perfil: PerfilTripulante;
 };
 
 export type Convite = {
@@ -73,7 +97,11 @@ export type Convite = {
   expiraEm?: string | null;
 };
 
-export type EstadoStatus = TipoEvento | 'em-solo' | 'sem-escala';
+export type EstadoStatus =
+  | TipoEvento
+  | 'em-solo'
+  | 'deslocamento'
+  | 'sem-escala';
 
 export type RotaGeoJSON = {
   completa: GeoJSON.Feature<GeoJSON.LineString>;
@@ -82,7 +110,7 @@ export type RotaGeoJSON = {
   distanciaTotalKm: number;
 };
 
-export type StatusFelipe = {
+export type StatusTripulante = {
   estado: EstadoStatus;
   eventoAtual: EventoEscala | null;
   proximoEvento: EventoEscala | null;

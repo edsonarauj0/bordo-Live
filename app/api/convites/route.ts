@@ -4,12 +4,17 @@ import {
   getAdminDb,
   isFirebaseAdminConfigured,
   isFirestoreNotFoundError,
-  verifyAdminRequest,
+  migrarDadosLegadosParaTripulante,
+  obterOwnerLegadoServer,
+  obterPerfilPorSlug,
+  resolverConviteGlobal,
+  verifyUserRequest,
 } from '@/lib/firebase-admin';
 import { CONVITES_DEMO } from '@/lib/demo-data';
 import type { Convite } from '@/lib/types';
 
 export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 
 const CriarConviteSchema = z.object({
   rotulo: z.string().trim().min(2).max(80),
@@ -34,8 +39,10 @@ function gerarCodigoAleatorio(): string {
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
   const code = searchParams.get('code')?.trim().toUpperCase();
+  const slug = searchParams.get('slug')?.trim().toLowerCase();
+  const uidParam = searchParams.get('uid')?.trim();
 
-  // Validação pública de um código de convite específico
+  // Validação pública de um código de convite específico para um tripulante
   if (code) {
     if (!isFirebaseAdminConfigured()) {
       const demoFound = CONVITES_DEMO.find(
@@ -47,13 +54,46 @@ export async function GET(request: Request) {
       });
     }
 
+    let targetUid = uidParam || null;
+    if (!targetUid && slug) {
+      const perfil = await obterPerfilPorSlug(slug);
+      targetUid = perfil?.uid ?? null;
+    }
+
+    // Sem slug/uid explícito (ex.: link antigo /?convite=CODIGO): resolve globalmente
+    if (!targetUid) {
+      const resolvido = await resolverConviteGlobal(code);
+      return NextResponse.json({
+        valido: resolvido.valido,
+        rotulo: resolvido.rotulo,
+        slug: resolvido.slug,
+        ...(resolvido.expirado ? { expirado: true } : {}),
+      });
+    }
+
     const db = getAdminDb()!;
-    const snap = await db
-      .collection('convites')
+    let snap = await db
+      .collection(`tripulantes/${targetUid}/convites`)
       .where('codigo', '==', code)
       .where('ativo', '==', true)
       .limit(1)
       .get();
+
+    // Fallback seguro: se ainda existir convite na coleção legada raiz pertencente a esta conta
+    if (snap.empty) {
+      const ownerLegado = await obterOwnerLegadoServer();
+      if (!ownerLegado.uid || ownerLegado.uid === targetUid) {
+        const legacySnap = await db
+          .collection('convites')
+          .where('codigo', '==', code)
+          .where('ativo', '==', true)
+          .limit(1)
+          .get();
+        if (!legacySnap.empty) {
+          snap = legacySnap;
+        }
+      }
+    }
 
     if (snap.empty) {
       return NextResponse.json({ valido: false, rotulo: null });
@@ -67,8 +107,8 @@ export async function GET(request: Request) {
     return NextResponse.json({ valido: true, rotulo: convite.rotulo });
   }
 
-  // Listagem completa: apenas admin
-  const auth = await verifyAdminRequest(request);
+  // Listagem completa: apenas o tripulante autenticado
+  const auth = await verifyUserRequest(request);
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
@@ -77,10 +117,15 @@ export async function GET(request: Request) {
     return NextResponse.json({ convites: CONVITES_DEMO, demo: true });
   }
 
+  // Garante migração automática de convites legados para a conta admin original
+  if (auth.token?.admin === true) {
+    await migrarDadosLegadosParaTripulante(auth.uid);
+  }
+
   const db = getAdminDb()!;
   try {
     const snap = await db
-      .collection('convites')
+      .collection(`tripulantes/${auth.uid}/convites`)
       .orderBy('criadoEm', 'desc')
       .get();
     const convites: Convite[] = snap.docs.map((d) => ({
@@ -106,7 +151,7 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  const auth = await verifyAdminRequest(request);
+  const auth = await verifyUserRequest(request);
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
@@ -134,7 +179,7 @@ export async function POST(request: Request) {
   }
 
   const db = getAdminDb()!;
-  const docRef = await db.collection('convites').add({
+  const docRef = await db.collection(`tripulantes/${auth.uid}/convites`).add({
     codigo: novo.codigo,
     rotulo: novo.rotulo,
     ativo: novo.ativo,
@@ -149,7 +194,7 @@ export async function POST(request: Request) {
 }
 
 export async function PATCH(request: Request) {
-  const auth = await verifyAdminRequest(request);
+  const auth = await verifyUserRequest(request);
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
@@ -164,12 +209,14 @@ export async function PATCH(request: Request) {
   }
 
   const db = getAdminDb()!;
-  await db.doc(`convites/${body.id}`).set({ ativo: body.ativo }, { merge: true });
+  await db
+    .doc(`tripulantes/${auth.uid}/convites/${body.id}`)
+    .set({ ativo: body.ativo }, { merge: true });
   return NextResponse.json({ ok: true, demo: false });
 }
 
 export async function DELETE(request: Request) {
-  const auth = await verifyAdminRequest(request);
+  const auth = await verifyUserRequest(request);
   if (!auth.ok) {
     return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
@@ -185,6 +232,6 @@ export async function DELETE(request: Request) {
   }
 
   const db = getAdminDb()!;
-  await db.doc(`convites/${id}`).delete();
+  await db.doc(`tripulantes/${auth.uid}/convites/${id}`).delete();
   return NextResponse.json({ ok: true, demo: false });
 }
