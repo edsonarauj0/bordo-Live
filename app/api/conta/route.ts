@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { geocodificarCidadeServer } from '@/lib/cidades';
 import {
   atualizarPerfilTripulante,
   isFirebaseAdminConfigured,
@@ -146,7 +147,30 @@ export async function PUT(request: Request) {
       );
     }
 
-    const perfil = await atualizarPerfilTripulante(auth.uid, parsed.data);
+    const dados = { ...parsed.data };
+
+    // Sempre que o tripulante informar/alterar a cidade de casa sem coordenadas explícitas,
+    // resolve automaticamente as coordenadas do centro da cidade (evitando cair no aeroporto base).
+    if (dados.cidadeCasa !== undefined && dados.latCasa === undefined && dados.lngCasa === undefined) {
+      if (dados.cidadeCasa.trim()) {
+        const coords = await geocodificarCidadeServer(
+          dados.cidadeCasa,
+          dados.estadoCasa
+        );
+        if (coords) {
+          dados.latCasa = coords.lat;
+          dados.lngCasa = coords.lng;
+        } else {
+          dados.latCasa = null;
+          dados.lngCasa = null;
+        }
+      } else {
+        dados.latCasa = null;
+        dados.lngCasa = null;
+      }
+    }
+
+    const perfil = await atualizarPerfilTripulante(auth.uid, dados);
     return NextResponse.json({ ok: true, demo: auth.demo, perfil });
   } catch (err) {
     if (err instanceof SlugIndisponivelError) {

@@ -1,3 +1,4 @@
+import { resolverCoordenadaCidadeLocal } from './cidades';
 import {
   CONTA_DEMO_PADRAO,
   CONVITES_DEMO,
@@ -217,11 +218,31 @@ export function atualizarPerfilDemo(
     novoSlug = candidate;
   }
 
+  let latCasaFinal =
+    patch.latCasa !== undefined ? patch.latCasa : atual.perfil.latCasa;
+  let lngCasaFinal =
+    patch.lngCasa !== undefined ? patch.lngCasa : atual.perfil.lngCasa;
+
+  if (
+    patch.cidadeCasa !== undefined &&
+    patch.latCasa === undefined &&
+    patch.lngCasa === undefined
+  ) {
+    const coord = resolverCoordenadaCidadeLocal(
+      patch.cidadeCasa,
+      patch.estadoCasa ?? atual.perfil.estadoCasa
+    );
+    latCasaFinal = coord?.lat ?? null;
+    lngCasaFinal = coord?.lng ?? null;
+  }
+
   const perfilAtualizado: PerfilTripulante = {
     ...atual.perfil,
     ...patch,
     uid,
     slug: novoSlug,
+    latCasa: latCasaFinal,
+    lngCasa: lngCasaFinal,
     atualizadoEm: new Date().toISOString(),
   };
 

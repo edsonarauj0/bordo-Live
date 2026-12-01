@@ -529,9 +529,12 @@ export async function migrarDadosLegadosParaTripulante(
       }
       if (
         typeof cfgLegada.nomePiloto === 'string' &&
-        (!dadosUser?.nomeExibicao || dadosUser.nomeExibicao === 'Tripulante')
+        cfgLegada.nomePiloto.trim() &&
+        (!dadosUser?.nomeExibicao ||
+          dadosUser.nomeExibicao === 'Tripulante' ||
+          String(dadosUser.nomeExibicao).includes('.'))
       ) {
-        patchPerfil.nomeExibicao = cfgLegada.nomePiloto;
+        patchPerfil.nomeExibicao = cfgLegada.nomePiloto.trim();
       }
     }
 

@@ -19,10 +19,11 @@ import { getFirestore } from 'firebase-admin/firestore';
 
 const email = process.argv[2]?.trim();
 const slugArg = process.argv[3]?.trim();
+const nomeArg = process.argv[4]?.trim();
 
 if (!email) {
   console.error(
-    'Uso: node --env-file=.env.local scripts/migrar-dados-legados.mjs <email> [slug]'
+    'Uso: node --env-file=.env.local scripts/migrar-dados-legados.mjs <email> [slug] [nome-exibicao]'
   );
   process.exit(1);
 }
@@ -72,11 +73,17 @@ const userRef = db.doc(`tripulantes/${uid}`);
 const userSnap = await userRef.get();
 const perfilAtual = userSnap.exists ? userSnap.data() : {};
 
+const emailPrefix = email.split('@')[0];
+const nomeAtualEhAuto =
+  !perfilAtual.nomeExibicao ||
+  perfilAtual.nomeExibicao === 'Tripulante' ||
+  perfilAtual.nomeExibicao === emailPrefix;
+
 const nomeExibicao =
-  perfilAtual.nomeExibicao ||
-  cfgLegada.nomePiloto ||
-  user.displayName ||
-  email.split('@')[0];
+  nomeArg ||
+  (nomeAtualEhAuto
+    ? cfgLegada.nomePiloto || user.displayName || emailPrefix
+    : perfilAtual.nomeExibicao);
 
 const slugFinal = normalizarSlug(
   slugArg || perfilAtual.slug || nomeExibicao || `crew-${uid.slice(0, 6)}`

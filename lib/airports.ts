@@ -1,4 +1,5 @@
 import airportsData from '@/data/airports.json';
+import { resolverCoordenadaCidadeLocal } from './cidades';
 import type { Aeroporto, ConfiguracoesApp } from './types';
 
 const airportsList = airportsData as Aeroporto[];
@@ -38,18 +39,28 @@ export function criarLocalCasa(
   config: Partial<ConfiguracoesApp> | undefined,
   base: Aeroporto = AEROPORTO_PADRAO
 ): Aeroporto {
-  const cidade = config?.cidadeCasa?.trim() || base.cidade;
-  const estado = config?.cidadeCasa?.trim()
+  const cidadeInformada = config?.cidadeCasa?.trim() || '';
+  const cidade = cidadeInformada || base.cidade;
+  const estado = cidadeInformada
     ? config?.estadoCasa?.trim() || undefined
     : base.estado;
-  const lat =
-    typeof config?.latCasa === 'number' && Number.isFinite(config.latCasa)
-      ? config.latCasa
-      : base.lat;
-  const lng =
-    typeof config?.lngCasa === 'number' && Number.isFinite(config.lngCasa)
-      ? config.lngCasa
-      : base.lng;
+
+  const coordInformada =
+    typeof config?.latCasa === 'number' &&
+    Number.isFinite(config.latCasa) &&
+    typeof config?.lngCasa === 'number' &&
+    Number.isFinite(config.lngCasa)
+      ? { lat: config.latCasa, lng: config.lngCasa }
+      : null;
+
+  // Se lat/lng não foram salvos explicitamente, resolve pela cidade configurada
+  // (para nunca cair sobre a pista do aeroporto base!)
+  const coordResolvida =
+    coordInformada ??
+    resolverCoordenadaCidadeLocal(cidade, estado) ?? {
+      lat: base.lat,
+      lng: base.lng,
+    };
 
   return {
     iata: 'CASA',
@@ -58,8 +69,8 @@ export function criarLocalCasa(
     cidade,
     estado,
     pais: base.pais,
-    lat,
-    lng,
+    lat: coordResolvida.lat,
+    lng: coordResolvida.lng,
     tz: base.tz,
   };
 }

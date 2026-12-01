@@ -348,25 +348,57 @@ export function PublicTracker({ slug }: PublicTrackerProps) {
     [dataReferenciaJanela, config.mesAtivo]
   );
 
-  // Carrega a janela de meses da escala do tripulante no Firestore
+  // Carrega a janela de meses da escala do tripulante:
+  // 1) via API do servidor (/api/tripulantes/[slug]/escala) — garante leitura imediata mesmo se regras cliente ainda estiverem sendo atualizadas;
+  // 2) via Firestore onSnapshot em tempo real como complemento.
   useEffect(() => {
     if (modoLocal || !perfilCarregado || !authVerificado || !perfil) return;
     if (!acessoLiberado) return;
-    const db = getFirebaseDb();
-    if (!db) return;
 
     const mesesJanela = mesesJanelaKey.split(',').filter(Boolean);
     if (mesesJanela.length === 0) return;
 
-    setEventosPorMes((prev) => {
-      const filtrado: Record<string, EventoEscala[]> = {};
-      for (const m of mesesJanela) {
-        if (prev[m]) filtrado[m] = prev[m]!;
-      }
-      return filtrado;
-    });
+    let cancelado = false;
 
-    const carregados = new Set<string>();
+    const carregarViaServidor = async () => {
+      try {
+        const qs = new URLSearchParams({ meses: mesesJanela.join(',') });
+        const conviteSalvo = lerConviteAceito(perfil.slug);
+        if (conviteSalvo) qs.set('convite', conviteSalvo);
+
+        const headers: Record<string, string> = {};
+        const auth = getFirebaseAuth();
+        if (auth?.currentUser) {
+          const token = await auth.currentUser.getIdToken();
+          headers.Authorization = `Bearer ${token}`;
+        }
+
+        const res = await fetch(
+          `/api/tripulantes/${encodeURIComponent(perfil.slug)}/escala?${qs.toString()}`,
+          { headers, cache: 'no-store' }
+        );
+        if (!res.ok || cancelado) return;
+        const data = (await res.json()) as {
+          eventosPorMes?: Record<string, EventoEscala[]>;
+        };
+        if (cancelado || !data.eventosPorMes) return;
+        setEventosPorMes(data.eventosPorMes);
+      } catch {
+        // Fallback coberto pelo onSnapshot
+      } finally {
+        if (!cancelado) setCarregando(false);
+      }
+    };
+
+    void carregarViaServidor();
+
+    const db = getFirebaseDb();
+    if (!db) {
+      return () => {
+        cancelado = true;
+      };
+    }
+
     const unsubs = mesesJanela.map((mes) => {
       const q = query(
         collection(db, 'tripulantes', perfil.uid, 'escalas', mes, 'eventos'),
@@ -376,26 +408,23 @@ export function PublicTracker({ slug }: PublicTrackerProps) {
       return onSnapshot(
         q,
         (snap) => {
+          if (cancelado) return;
           const lista: EventoEscala[] = snap.docs.map((d) => ({
             id: d.id,
             ...(d.data() as Omit<EventoEscala, 'id'>),
           }));
           setEventosPorMes((prev) => ({ ...prev, [mes]: lista }));
-          carregados.add(mes);
-          if (carregados.size >= mesesJanela.length) {
-            setCarregando(false);
-          }
+          setCarregando(false);
         },
         () => {
-          carregados.add(mes);
-          if (carregados.size >= mesesJanela.length) {
-            setCarregando(false);
-          }
+          // Se as regras do cliente ainda não estiverem publicadas, mantém os dados carregados pelo servidor
+          if (!cancelado) setCarregando(false);
         }
       );
     });
 
     return () => {
+      cancelado = true;
       for (const unsub of unsubs) unsub();
     };
   }, [

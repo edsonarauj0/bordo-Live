@@ -100,12 +100,15 @@ describe('getStatus', () => {
     expect(padrao.aeroportoAtual?.cidade).toBe('Guarulhos');
 
     const personalizado = getStatus(EVENTOS_BASE, new Date('2026-11-13T12:00:00Z'), {
-      cidadeCasa: 'Santos',
+      cidadeCasa: 'São vicente',
       estadoCasa: 'SP',
     });
     expect(personalizado.estado).toBe('folga');
     expect(personalizado.aeroportoAtual?.iata).toBe('CASA');
-    expect(personalizado.aeroportoAtual?.cidade).toBe('Santos');
+    expect(personalizado.aeroportoAtual?.cidade).toBe('São vicente');
+    // Garante coordenadas reais de São Vicente (e não do aeroporto GRU)
+    expect(personalizado.coordenada[1]).toBeCloseTo(-23.961, 2);
+    expect(personalizado.coordenada[0]).toBeCloseTo(-46.3946, 2);
   });
 
   it('posiciona HSB em casa e ASB no aeroporto para qualquer base configurada', () => {
