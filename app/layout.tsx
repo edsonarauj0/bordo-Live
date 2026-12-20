@@ -6,6 +6,11 @@ export const metadata: Metadata = {
   title: 'BordoLive — Radar da Escala para Tripulantes',
   description:
     'Plataforma para comissários de bordo e tripulantes compartilharem sua escala mensal e localização de voo ao vivo com família e amigos.',
+  icons: {
+    icon: [{ url: '/icon.svg', type: 'image/svg+xml' }],
+    shortcut: [{ url: '/icon.svg', type: 'image/svg+xml' }],
+    apple: [{ url: '/icon.svg', type: 'image/svg+xml' }],
+  },
   appleWebApp: {
     capable: true,
     statusBarStyle: 'default',
